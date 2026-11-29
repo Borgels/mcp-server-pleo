@@ -616,7 +616,7 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
   change(
     'pleo_delete_team',
     'Delete Pleo Team',
-    'Delete a team. Its members stay employees without a team; their expenses are not changed. Requires team:delete.',
+    'Delete a team. Its members stay employees in Pleo. Requires team:delete.',
     { teamId: uuidSchema },
     async input => {
       await client.request({ method: 'DELETE', path: `/v1/teams/${pathParam(input.teamId)}` });

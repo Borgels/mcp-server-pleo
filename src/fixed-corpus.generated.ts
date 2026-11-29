@@ -263,7 +263,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Delete a tag no expense uses; checked first.",
   "Delete a tag that no expense uses. Pleo is asked first; when the tag is on an expense, nothing is deleted (archive it with archive_tags instead). Requires tag-groups:read and tag-groups:write.",
   "Delete a team.",
-  "Delete a team. Its members stay employees without a team; their expenses are not changed. Requires team:delete.",
+  "Delete a team. Its members stay employees in Pleo. Requires team:delete.",
   "Delete a team; its members stay employees.",
   "Delete an account from the chart of accounts when no accounting entry uses it. Pleo is asked first; when one does, nothing is deleted (archive it with update_account instead). Requires accounts:write and accounting-entries:read.",
   "Delete an account no entry uses; checked first.",
