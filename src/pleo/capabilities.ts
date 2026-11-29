@@ -33,6 +33,44 @@ export const WRITE_TOOL_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
+/** A change that adds or edits something in Pleo. */
+export const UPDATE_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
+
+/** A change that deletes something in Pleo. */
+export const DESTRUCTIVE_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+/** One line per named tool in src/tools/pleo-actions.ts: its id, risk, scopes and search words. */
+function action(
+  id: string,
+  title: string,
+  description: string,
+  risk: CapabilityRisk,
+  requiredScopes: string[],
+  keywords: string[],
+): PleoCapability {
+  return {
+    id,
+    title,
+    description,
+    risk,
+    requiredScopes,
+    examples: [],
+    identifierFormats: ['Pleo UUIDs from the search tools.'],
+    safetyNotes: risk === 'read' ? ['Read-only.'] : ['Changes Pleo. Runs only when writes are enabled. Moves no money.'],
+    keywords,
+  };
+}
+
 export const PLEO_CAPABILITIES: PleoCapability[] = [
   {
     id: 'pleo_search_capabilities',
@@ -221,6 +259,49 @@ export const PLEO_CAPABILITIES: PleoCapability[] = [
     safetyNotes: ['Writes are disabled unless PLEO_ENABLE_WRITES=true and policy allows the operation.'],
     keywords: ['commit', 'write', 'mutation', 'policy'],
   },
+  action('pleo_get_company_balance', 'Get Company Balance', 'Current balance of the company accounts in Pleo.', 'read', [], ['balance', 'wallet', 'saldo']),
+  action('pleo_search_accounting_entries', 'Search Accounting Entries', 'Search expenses and other accounting entries.', 'read', ['accounting-entries:read'], ['expenses', 'accounting entries', 'purchases', 'missing receipt']),
+  action('pleo_get_accounting_entry', 'Get Accounting Entry', 'One expense with amount, VAT, account, tags and receipts.', 'read', ['accounting-entries:read'], ['expense', 'accounting entry']),
+  action('pleo_search_receipts', 'Search Receipts', 'Receipts of accounting entries.', 'read', ['accounting-entries:read'], ['receipts', 'files']),
+  action('pleo_get_receipt', 'Get Receipt', 'One receipt with a short-lived file link.', 'read', ['accounting-entries:read'], ['receipt', 'file']),
+  action('pleo_list_tag_groups', 'List Tag Groups', 'Tag groups such as cost centres and projects.', 'read', ['tag-groups:read'], ['tags', 'tag groups', 'cost centre', 'project']),
+  action('pleo_search_tags', 'Search Tags', 'Tags of a company.', 'read', ['tag-groups:read'], ['tags', 'project', 'cost centre']),
+  action('pleo_get_tag_group_usage', 'Get Tag Group Usage', 'How many expenses use each tag.', 'read', ['tag-groups:read'], ['tag usage']),
+  action('pleo_search_tax_codes', 'Search Tax Codes', 'VAT codes of a company.', 'read', ['tax-codes:read'], ['vat', 'tax codes']),
+  action('pleo_list_bookkeeping_categories', 'List Bookkeeping Categories', 'Bookkeeping categories with account and VAT code.', 'read', ['categories:read'], ['categories', 'bookkeeping']),
+  action('pleo_search_teams', 'Search Teams', 'Teams of a company.', 'read', ['team:read'], ['teams', 'members']),
+  action('pleo_get_team', 'Get Team', 'One team with members.', 'read', ['team:read'], ['team']),
+  action('pleo_get_export_job_item', 'Get Export Job Item', 'Export state of one accounting entry.', 'read', ['export-jobs:read'], ['export', 'exported']),
+  action('pleo_create_vendor', 'Create Vendor', 'Create a vendor.', 'write', ['vendors:write'], ['vendor', 'supplier', 'create']),
+  action('pleo_update_vendor', 'Update Vendor', 'Change a vendor.', 'write', ['vendors:read', 'vendors:write'], ['vendor', 'supplier', 'update']),
+  action('pleo_archive_vendor', 'Archive Vendor', 'Archive a vendor.', 'write', ['vendors:write'], ['vendor', 'archive']),
+  action('pleo_activate_vendor', 'Activate Vendor', 'Activate a vendor.', 'write', ['vendors:write'], ['vendor', 'activate']),
+  action('pleo_create_tag_group', 'Create Tag Group', 'Create a tag group.', 'write', ['tag-groups:write'], ['tag group', 'create']),
+  action('pleo_update_tag_group', 'Update Tag Group', 'Change or archive a tag group.', 'write', ['tag-groups:read', 'tag-groups:write'], ['tag group', 'update', 'archive']),
+  action('pleo_delete_tag_group', 'Delete Tag Group', 'Delete an unused tag group.', 'write', ['tag-groups:read', 'tag-groups:write'], ['tag group', 'delete']),
+  action('pleo_create_tag', 'Create Tag', 'Add a tag to a tag group.', 'write', ['tag-groups:write'], ['tag', 'project', 'create']),
+  action('pleo_update_tag', 'Update Tag', 'Change a tag.', 'write', ['tag-groups:read', 'tag-groups:write'], ['tag', 'update']),
+  action('pleo_archive_tags', 'Archive Tags', 'Archive or unarchive tags.', 'write', ['tag-groups:write'], ['tags', 'archive']),
+  action('pleo_delete_tag', 'Delete Tag', 'Delete an unused tag.', 'write', ['tag-groups:read', 'tag-groups:write'], ['tag', 'delete']),
+  action('pleo_attach_receipt', 'Attach Receipt', 'Attach receipts and tags to a card purchase.', 'write', ['accounting-entries:write'], ['receipt', 'attach', 'missing receipt', 'tags']),
+  action('pleo_create_team', 'Create Team', 'Create a team.', 'write', ['team:write'], ['team', 'create']),
+  action('pleo_update_team', 'Update Team', 'Rename a team.', 'write', ['team:write'], ['team', 'update']),
+  action('pleo_add_team_members', 'Add Team Members', 'Add employees to a team.', 'write', ['team:write'], ['team', 'members', 'add']),
+  action('pleo_remove_team_member', 'Remove Team Member', 'Remove an employee from a team.', 'write', ['team:write'], ['team', 'member', 'remove']),
+  action('pleo_delete_team', 'Delete Team', 'Delete a team.', 'write', ['team:delete'], ['team', 'delete']),
+  action('pleo_create_export_job', 'Create Export Job', 'Export chosen entries to the accounting system.', 'write', ['export-jobs:write'], ['export', 'accounting system']),
+  action('pleo_report_export_job', 'Report Export Job', 'Report the status of an export job.', 'write', ['export-jobs:write'], ['export', 'status']),
+  action('pleo_update_export_job_items', 'Update Export Job Items', 'Report exported or failed entries.', 'write', ['export-jobs:write'], ['export', 'items']),
+  action('pleo_create_account', 'Create Account', 'Add an account to the chart of accounts.', 'write', ['accounts:write'], ['account', 'chart of accounts']),
+  action('pleo_update_account', 'Update Account', 'Change or archive an account.', 'write', ['accounts:read', 'accounts:write'], ['account', 'chart of accounts']),
+  action('pleo_delete_account', 'Delete Account', 'Delete an unused account.', 'write', ['accounts:write', 'accounting-entries:read'], ['account', 'delete']),
+  action('pleo_create_tax_code', 'Create Tax Code', 'Add a VAT code.', 'write', ['tax-codes:write'], ['vat', 'tax code']),
+  action('pleo_update_tax_code', 'Update Tax Code', 'Change a VAT code.', 'write', ['tax-codes:write'], ['vat', 'tax code']),
+  action('pleo_delete_tax_code', 'Delete Tax Code', 'Delete a VAT code.', 'write', ['tax-codes:write'], ['vat', 'delete']),
+  action('pleo_create_bookkeeping_category', 'Create Bookkeeping Category', 'Add a bookkeeping category.', 'write', ['categories:write'], ['category']),
+  action('pleo_update_bookkeeping_category', 'Update Bookkeeping Category', 'Change a bookkeeping category.', 'write', ['categories:write'], ['category']),
+  action('pleo_delete_bookkeeping_category', 'Delete Bookkeeping Category', 'Delete a bookkeeping category.', 'write', ['categories:write'], ['category', 'delete']),
+  action('pleo_delete_employee', 'Delete Employee', 'Remove an employee from Pleo.', 'write', [], ['employee', 'delete', 'offboarding']),
 ];
 
 /** Capabilities matching the query, best first; only those in `offered` when it is given (a gateway instance). */

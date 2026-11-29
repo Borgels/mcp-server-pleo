@@ -16,6 +16,7 @@ import {
   preparePleoRequest,
   verifyPreparedRequest,
 } from '../pleo/requests.js';
+import { registerPleoActions } from './pleo-actions.js';
 
 const uuidSchema = z.string().trim().uuid();
 const cursorSchema = z.string().trim().min(1).optional();
@@ -64,7 +65,7 @@ export function registerPleoTools(server: McpServer, client: PleoClient): void {
         'Search the Pleo MCP server capabilities and examples. Use this first when deciding which Pleo tool to call.',
       inputSchema: {
         query: z.string().trim().default(''),
-        limit: z.number().int().min(1).max(50).default(20),
+        limit: z.number().int().min(1).max(100).default(20),
       },
       annotations: READ_TOOL_ANNOTATIONS,
     },
@@ -449,9 +450,11 @@ export function registerPleoTools(server: McpServer, client: PleoClient): void {
         },
       ),
   );
+
+  registerPleoActions(server, client);
 }
 
-async function runAuditedTool<T>(
+export async function runAuditedTool<T>(
   tool: string,
   input: unknown,
   call: () => Promise<T>,
@@ -491,7 +494,7 @@ async function runAuditedTool<T>(
   }
 }
 
-function auditTarget(input: unknown): unknown {
+export function auditTarget(input: unknown): unknown {
   if (!input || typeof input !== 'object') {
     return input;
   }
@@ -505,6 +508,14 @@ function auditTarget(input: unknown): unknown {
     employeeId: value.employeeId,
     vendorId: value.vendorId,
     jobId: value.jobId,
+    teamId: value.teamId,
+    tagId: value.tagId,
+    groupId: value.groupId,
+    accountId: value.accountId,
+    taxCodeId: value.taxCodeId,
+    categoryId: value.categoryId,
+    accountingEntryId: value.accountingEntryId,
+    receiptId: value.receiptId,
     email: value.email,
     code: value.code,
     status: value.status,
@@ -520,7 +531,7 @@ function auditTarget(input: unknown): unknown {
   };
 }
 
-function jsonToolResult(data: unknown) {
+export function jsonToolResult(data: unknown) {
   return {
     content: [
       {

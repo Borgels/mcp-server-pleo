@@ -56,6 +56,9 @@ function sink() {
   return { records, audit: (record: Readonly<Record<string, unknown>>) => void records.push({ ...record }) };
 }
 
+const ID = '4b2d6c8e-1a3f-4e5d-9c7b-2f1e0d9c8b7a';
+const RECEIPT = 'JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PAo=';
+
 /** A valid minimal input per gateway tool. */
 const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   search_capabilities: {},
@@ -66,20 +69,137 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   search_vendors: { companyId: COMPANY },
   list_export_jobs: {},
   list_export_items: {},
+  get_company: { companyId: COMPANY },
+  get_company_balance: { companyId: COMPANY },
+  get_employee: { employeeId: ID },
+  get_vendor: { vendorId: ID },
+  search_accounts: { companyId: COMPANY },
+  search_tax_codes: { companyId: COMPANY },
+  list_bookkeeping_categories: { companyId: COMPANY },
+  search_accounting_entries: { companyId: COMPANY },
+  get_accounting_entry: { accountingEntryId: ID },
+  search_receipts: { companyId: COMPANY },
+  get_receipt: { accountingEntryId: ID, receiptId: ID },
+  list_tag_groups: { companyId: COMPANY },
+  search_tags: { companyId: COMPANY },
+  get_tag_group_usage: { groupId: ID },
+  search_teams: { companyId: COMPANY },
+  get_team: { teamId: ID },
+  get_export_job: { jobId: ID },
+  list_export_job_items: { jobId: ID },
+  get_export_job_item: { companyId: COMPANY, accountingEntryId: ID },
+  create_vendor: { companyId: COMPANY, name: 'Leverandør ApS', defaultCurrency: 'DKK' },
+  update_vendor: { vendorId: ID, name: 'Leverandør A/S' },
+  archive_vendor: { vendorId: ID },
+  activate_vendor: { vendorId: ID },
+  create_tag_group: { companyId: COMPANY, name: 'Projekter', code: 'PRJ' },
+  update_tag_group: { groupId: ID, name: 'Projekter 2027' },
+  delete_tag_group: { groupId: ID },
+  create_tag: { groupId: ID, code: 'P-100', name: 'Nyt lager' },
+  update_tag: { tagId: ID, name: 'Nyt lager, fase 2' },
+  archive_tags: { companyId: COMPANY, tagIds: [ID] },
+  delete_tag: { tagId: ID },
+  attach_receipt: {
+    amount: 12500,
+    currency: 'DKK',
+    cardLastFourDigits: '1234',
+    merchantName: 'Kontorforsyning',
+    performedAt: '2026-11-20T10:00:00Z',
+    receipts: [RECEIPT],
+  },
+  create_team: { companyId: COMPANY, name: 'Salg' },
+  update_team: { teamId: ID, name: 'Salg Øst' },
+  add_team_members: { teamId: ID, employeeIds: [ID] },
+  remove_team_member: { teamId: ID, employeeId: ID },
+  delete_team: { teamId: ID },
+  create_export_job: { companyId: COMPANY, accountingEntryIds: [ID] },
+  report_export_job: { jobId: ID, event: 'started' },
+  update_export_job_items: { jobId: ID, items: [{ accountingEntryId: ID, status: 'successful' }] },
+  create_account: { companyId: COMPANY, externalId: '1000', name: 'Kontorartikler' },
+  update_account: { accountId: ID, name: 'Kontorartikler og tryksager' },
+  delete_account: { companyId: COMPANY, accountId: ID },
+  create_tax_code: { companyId: COMPANY, name: 'Indgående moms', rate: 25, type: 'inclusive' },
+  update_tax_code: { taxCodeId: ID, companyId: COMPANY, name: 'Indgående moms', rate: 25, type: 'inclusive' },
+  delete_tax_code: { taxCodeId: ID },
+  create_bookkeeping_category: { companyId: COMPANY, name: 'Software', categoryGroupId: ID },
+  update_bookkeeping_category: { categoryId: ID, name: 'Software', categoryGroupId: ID },
+  delete_bookkeeping_category: { categoryId: ID },
+  delete_employee: { employeeId: ID },
 };
 
+/** The risk of every gateway tool, in catalog order. */
+const RISKS: Array<[string, string]> = [
+  ['search_capabilities', 'read'],
+  ['check_connection', 'read'],
+  ['introspect_auth', 'read'],
+  ['search_companies', 'read'],
+  ['search_employees', 'read'],
+  ['search_vendors', 'read'],
+  ['list_export_jobs', 'read'],
+  ['list_export_items', 'read'],
+  ['get_company', 'read'],
+  ['get_company_balance', 'read'],
+  ['get_employee', 'read'],
+  ['get_vendor', 'read'],
+  ['search_accounts', 'read'],
+  ['search_tax_codes', 'read'],
+  ['list_bookkeeping_categories', 'read'],
+  ['search_accounting_entries', 'read'],
+  ['get_accounting_entry', 'read'],
+  ['search_receipts', 'read'],
+  ['get_receipt', 'read'],
+  ['list_tag_groups', 'read'],
+  ['search_tags', 'read'],
+  ['get_tag_group_usage', 'read'],
+  ['search_teams', 'read'],
+  ['get_team', 'read'],
+  ['get_export_job', 'read'],
+  ['list_export_job_items', 'read'],
+  ['get_export_job_item', 'read'],
+  ['create_vendor', 'write'],
+  ['update_vendor', 'write'],
+  ['archive_vendor', 'write'],
+  ['activate_vendor', 'write'],
+  ['create_tag_group', 'write'],
+  ['update_tag_group', 'write'],
+  ['delete_tag_group', 'destructive'],
+  ['create_tag', 'write'],
+  ['update_tag', 'write'],
+  ['archive_tags', 'write'],
+  ['delete_tag', 'destructive'],
+  ['attach_receipt', 'write'],
+  ['create_team', 'write'],
+  ['update_team', 'write'],
+  ['add_team_members', 'write'],
+  ['remove_team_member', 'write'],
+  ['delete_team', 'destructive'],
+  ['create_export_job', 'write'],
+  ['report_export_job', 'write'],
+  ['update_export_job_items', 'write'],
+  ['create_account', 'write'],
+  ['update_account', 'write'],
+  ['delete_account', 'destructive'],
+  ['create_tax_code', 'write'],
+  ['update_tax_code', 'write'],
+  ['delete_tax_code', 'destructive'],
+  ['create_bookkeeping_category', 'write'],
+  ['update_bookkeeping_category', 'write'],
+  ['delete_bookkeeping_category', 'destructive'],
+  ['delete_employee', 'destructive'],
+];
+
+/** Pleo's answers as the change tools read them: a tag names its group, a usage lists no use, a search finds nothing. */
+function pleoLike(url: string | URL | Request, init?: RequestInit): Response {
+  const path = new URL(String(url)).pathname;
+  if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [] } });
+  if ((init?.method ?? 'GET') === 'GET' && /^\/v0\/tags\/[^/]+$/.test(path)) return jsonResponse({ data: { id: ID, groupId: ID, code: 'P-100', archived: false } });
+  return jsonResponse({ data: [] });
+}
+
 describe('Pleo gateway surface', () => {
-  it('keeps the read-only tool set, enabled by default', () => {
-    expect(pleoGatewayTools.map(tool => [tool.name, tool.riskLevel, tool.enabledByDefault])).toEqual([
-      ['search_capabilities', 'read', true],
-      ['check_connection', 'read', true],
-      ['introspect_auth', 'read', true],
-      ['search_companies', 'read', true],
-      ['search_employees', 'read', true],
-      ['search_vendors', 'read', true],
-      ['list_export_jobs', 'read', true],
-      ['list_export_items', 'read', true],
-    ]);
+  it('keeps the tool set: reads enabled by default, changes not', () => {
+    expect(pleoGatewayTools.map(tool => [tool.name, tool.riskLevel])).toEqual(RISKS);
+    for (const tool of pleoGatewayTools) expect(tool.enabledByDefault, tool.name).toBe(tool.riskLevel === 'read');
     expect(Object.keys(MINIMAL_INPUT)).toEqual(pleoGatewayTools.map(tool => tool.name));
   });
 
@@ -94,7 +214,7 @@ describe('Pleo gateway surface', () => {
       expect(entry.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
     }
     expect(pleoToolCatalog.map(entry => entry.name)).toEqual(pleoGatewayTools.map(tool => tool.name));
-    expect(pleoToolCatalog.map(entry => [entry.name, entry.upstream.map(op => `${op.method} ${op.path}`)])).toEqual([
+    expect(pleoToolCatalog.map(entry => [entry.name, entry.upstream.map(op => `${op.method} ${op.path}`)]).slice(0, 8)).toEqual([
       ['search_capabilities', []],
       ['check_connection', ['GET /v1/introspect']],
       ['introspect_auth', ['GET /v1/introspect']],
@@ -104,6 +224,13 @@ describe('Pleo gateway surface', () => {
       ['list_export_jobs', ['GET /v3/export-jobs']],
       ['list_export_items', ['GET /v3/export-items']],
     ]);
+    // Every tool but the search calls Pleo, and only a change makes a request that is not a read.
+    for (const entry of pleoToolCatalog.slice(1)) {
+      expect(entry.upstream.length, entry.name).toBeGreaterThan(0);
+      if (entry.riskLevel === 'read') {
+        for (const op of entry.upstream) expect(op.method === 'GET' || op.path.endsWith(':search'), entry.name).toBe(true);
+      }
+    }
     expect(() => {
       (pleoToolCatalog[0] as { broad: boolean }).broad = true;
     }).toThrow();
@@ -119,7 +246,7 @@ describe('Pleo gateway surface', () => {
       new PleoClient({ apiKey: 'schema-only-key', credentialEnv: {}, timeoutMs: 1 }),
     );
     for (const entry of pleoToolCatalog) expect(registered.has(`pleo_${entry.name}`), entry.name).toBe(true);
-    // The free REST read and the write tools are registered on the MCP server but are not in the gateway.
+    // The free REST read and the prepare/commit pair are registered on the MCP server but are not in the gateway.
     for (const name of ['rest_read', 'prepare_request', 'commit_prepared_request']) {
       expect(registered.has(`pleo_${name}`)).toBe(true);
       expect(pleoToolCatalog.map(entry => entry.name)).not.toContain(name);
@@ -197,17 +324,17 @@ describe('Pleo gateway upstream requests', () => {
     const seen: string[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       seen.push(`${init?.method ?? 'GET'} ${decodeURIComponent(new URL(String(url)).pathname)}`);
-      return jsonResponse({ data: [] });
+      return pleoLike(url, init);
     });
-    const gateway = createPleoGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl });
+    const gateway = createPleoGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl, policy: { enableWrites: true } });
 
     for (const entry of pleoToolCatalog) {
       seen.length = 0;
       const result = await gateway.callTool(entry.name, MINIMAL_INPUT[entry.name]);
       expect(result.isError, entry.name).toBeUndefined();
       const declared = entry.upstream.map(op => `${op.method} ${op.path}`);
-      expect(seen.length, entry.name).toBe(declared.length === 0 ? 0 : 1);
-      for (const request of seen) expect(declared, entry.name).toContain(request);
+      expect(seen.length, entry.name).toBe(declared.length);
+      for (const request of seen) expect(declared, entry.name).toContain(request.replace(new RegExp(`${ID}|${COMPANY}`, 'g'), ':id'));
     }
   });
 
@@ -218,7 +345,7 @@ describe('Pleo gateway upstream requests', () => {
       fetchImpl: vi.fn<typeof fetch>(),
       policy: { disabledTools: ['list_export_items'] },
     });
-    const result = await gateway.callTool('search_capabilities', { limit: 50 });
+    const result = await gateway.callTool('search_capabilities', { limit: 100 });
     const ids = (result.structuredContent as Array<{ id: string }>).map(entry => entry.id).sort();
     expect(ids).toEqual(
       pleoGatewayTools

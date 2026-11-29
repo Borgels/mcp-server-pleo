@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.6.0 (2026-11-29)
+
+### Changes
+
+- The rest of Pleo's current external API as named tools, in the MCP server
+  and in `./gateway` (`src/tools/pleo-actions.ts`). Reads: company balance,
+  accounting entries (expenses) and their receipts, tag groups, tags and their
+  usage, VAT codes, bookkeeping categories, teams, and one export job item;
+  `get_company`, `get_employee`, `get_vendor`, `search_accounts`,
+  `get_export_job` and `list_export_job_items` are now in the gateway too.
+  Changes (`riskLevel` `write` or `destructive`, `enabledByDefault` false):
+  vendors (create, update, archive, activate), tag groups and tags (create,
+  update, archive, delete), receipts and tags on card purchases
+  (`attach_receipt`), teams (create, update, add and remove members,
+  delete), export jobs (create, report status, update items), and setup:
+  chart of accounts, VAT codes, bookkeeping categories and deleting an
+  employee. The full list with the Pleo requests is in the README.
+- None of the tools moves money (Pleo's external API has no card, payment
+  or reimbursement endpoint, and a vendor holds no bank details), and no
+  tool takes a recipient or an account number.
+- Every change answers with what actually happened: `done`, the ids and
+  Pleo's record when it returns one. `add_team_members` lists who was added
+  and who was not; `remove_team_member` says when the employee was not a
+  member; `attach_receipt` says whether the receipt reached the purchase or
+  the receipt inbox.
+- Deleting a tag, a tag group or an account asks Pleo first and deletes
+  nothing when an expense or accounting entry uses it; the error starts with
+  `Not deleted:`.
+- The change tools run only when writes are enabled: `PLEO_ENABLE_WRITES`
+  for the MCP server, `policy.enableWrites` for an embedded gateway.
+- `GatewayUpstreamOperation.method` can now be `PUT`, `PATCH` or `DELETE`.
+- `search_capabilities` takes a `limit` of up to 100.
+
 ## 0.5.1 (2026-11-21)
 
 - Licensor and copyright holder corrected to Borgels Services ApS in `LICENSE`,

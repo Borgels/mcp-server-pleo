@@ -13,16 +13,24 @@ This is an independent, unofficial project. It is not developed, endorsed or sup
 
 The server exposes the current Pleo API through three layers:
 
-- Curated MCP tools for connection checks, auth introspection, companies,
-  employees, chart of accounts, vendors, export jobs, export job items, and
-  export items.
+- Curated MCP tools for connection checks, auth introspection, companies and
+  their balance, employees, chart of accounts, VAT codes, bookkeeping
+  categories, vendors, tags and tag groups, teams, accounting entries
+  (expenses) and their receipts, export jobs, export job items, and export
+  items.
+- Named change tools for vendors, tags and tag groups, teams, receipts on
+  card purchases, export jobs, the chart of accounts, VAT codes, bookkeeping
+  categories and employees (see [Changes](#changes)). None moves money: Pleo's
+  external API has no card, payment or reimbursement endpoint, and a vendor
+  holds no bank details.
 - A guarded REST read tool for long-tail GET coverage on allowlisted current
   endpoints.
 - A dry-run + commit flow for selected write operations, disabled by default
   and gated by policy.
 
-Default install mode is read-first. Write commits require explicit environment
-opt-in, a prepared request hash, a business reason, an idempotency key for the
+Default install mode is read-first. The named change tools run only with
+`PLEO_ENABLE_WRITES=true` (or the host's policy in the gateway). Write commits
+require explicit environment opt-in, a prepared request hash, a business reason, an idempotency key for the
 audit trail, and optional policy-file approval.
 
 The first version intentionally avoids Pleo's deprecated legacy API surface.
@@ -156,6 +164,50 @@ Example:
   "limit": 50
 }
 ```
+
+### Changes
+
+The change tools run only when writes are enabled (`PLEO_ENABLE_WRITES=true`,
+or `policy.enableWrites` for an embedded gateway). Each answers with what
+actually happened: `done` (for example `tag deleted` or `no matching
+purchase: receipt put in the receipt inbox`), the ids, and Pleo's record
+when it returns one.
+
+- Vendors: `pleo_create_vendor`, `pleo_update_vendor` (fields left out keep
+  their value), `pleo_archive_vendor`, `pleo_activate_vendor`.
+- Tags: `pleo_create_tag_group`, `pleo_update_tag_group`,
+  `pleo_delete_tag_group`, `pleo_create_tag`, `pleo_update_tag`,
+  `pleo_archive_tags`, `pleo_delete_tag`.
+- Receipts: `pleo_attach_receipt` attaches receipt files and tags to a card
+  purchase that Pleo finds from the amount, currency, card's last four
+  digits, merchant and time; without a match the receipt goes to the
+  receipt inbox.
+- Teams: `pleo_create_team`, `pleo_update_team`, `pleo_add_team_members`,
+  `pleo_remove_team_member`, `pleo_delete_team`.
+- Export: `pleo_create_export_job`, `pleo_report_export_job`,
+  `pleo_update_export_job_items`.
+- Setup: `pleo_create_account`, `pleo_update_account`, `pleo_delete_account`,
+  `pleo_create_tax_code`, `pleo_update_tax_code`, `pleo_delete_tax_code`,
+  `pleo_create_bookkeeping_category`, `pleo_update_bookkeeping_category`,
+  `pleo_delete_bookkeeping_category`, `pleo_delete_employee`.
+
+A deletion of something that can carry bookkeeping history asks Pleo first
+and deletes nothing when it is in use: a tag or tag group on any expense
+(`GET /v0/tag-groups/:id/usage`), an account on any accounting entry. The
+answer then starts with `Not deleted:` and names what to do instead
+(archive).
+
+Not covered: webhook subscriptions (they send company data to an address
+the caller chooses), App Marketplace installations (OAuth apps only),
+vendor CSV import (a file upload flow), tag group dimensions, bookkeeping
+category groups, bulk tag deletion, and the deprecated APIs.
+
+The key needs the matching write permissions, ticked when the key is
+created in Pleo (Settings, API Keys): `vendors:write`, `tag-groups:write`,
+`team:write`, `team:delete`, `accounting-entries:write`, `export-jobs:write`,
+and, for setup, `accounts:write`, `tax-codes:write` and `categories:write`;
+the reads use `accounting-entries:read`, `tag-groups:read`, `tax-codes:read`,
+`categories:read` and `team:read` besides those listed above.
 
 ### Long-Tail Reads
 
@@ -326,10 +378,60 @@ The module exports:
 | `search_vendors` | read | no | `POST /v1/vendors:search` |
 | `list_export_jobs` | read | no | `GET /v3/export-jobs` |
 | `list_export_items` | read | no | `GET /v3/export-items` |
+| `get_company` | read | no | `GET /v1/companies/:id` |
+| `get_company_balance` | read | no | `GET /v1/companies/:id/balance` |
+| `get_employee` | read | no | `GET /v2/employees/:id` |
+| `get_vendor` | read | no | `GET /v1/vendors/:id` |
+| `search_accounts` | read | no | `POST /v1/chart-of-accounts:search` |
+| `search_tax_codes` | read | no | `POST /v0/tax-codes:search` |
+| `list_bookkeeping_categories` | read | no | `GET /v1/bookkeeping-category-aggregations` |
+| `search_accounting_entries` | read | no | `POST /v1/accounting-entries:search` |
+| `get_accounting_entry` | read | no | `GET /v1/accounting-entries/:id` |
+| `search_receipts` | read | no | `POST /v1/accounting-entries/receipts:search` |
+| `get_receipt` | read | no | `GET /v1/accounting-entries/:id/receipts/:id` |
+| `list_tag_groups` | read | no | `GET /v0/tag-groups` |
+| `search_tags` | read | no | `POST /v0/tags:search` |
+| `get_tag_group_usage` | read | no | `GET /v0/tag-groups/:id/usage` |
+| `search_teams` | read | no | `GET /v1/teams` |
+| `get_team` | read | no | `GET /v1/teams/:id` |
+| `get_export_job` | read | no | `GET /v3/export-jobs/:id` |
+| `list_export_job_items` | read | no | `GET /v3/export-jobs/:id/items` |
+| `get_export_job_item` | read | no | `GET /v3/export-job-items` |
+| `create_vendor` | write | no | `POST /v1/vendors` |
+| `update_vendor` | write | no | `GET /v1/vendors/:id`, `PUT /v1/vendors/:id` |
+| `archive_vendor` | write | no | `POST /v1/vendors/:id:archive` |
+| `activate_vendor` | write | no | `POST /v1/vendors/:id:activate` |
+| `create_tag_group` | write | no | `POST /v0/tag-groups` |
+| `update_tag_group` | write | no | `GET /v0/tag-groups/:id`, `PUT /v0/tag-groups/:id` |
+| `delete_tag_group` | destructive | no | `GET /v0/tag-groups/:id/usage`, `DELETE /v0/tag-groups/:id` |
+| `create_tag` | write | no | `POST /v0/tag-groups/:id/tags` |
+| `update_tag` | write | no | `GET /v0/tags/:id`, `PUT /v0/tags/:id` |
+| `archive_tags` | write | no | `POST /v0/tags/archive` |
+| `delete_tag` | destructive | no | `GET /v0/tags/:id`, `GET /v0/tag-groups/:id/usage`, `DELETE /v0/tags/:id` |
+| `attach_receipt` | write | no | `POST /v2/accounting-entries:enrich` |
+| `create_team` | write | no | `POST /v1/teams` |
+| `update_team` | write | no | `PATCH /v1/teams/:id` |
+| `add_team_members` | write | no | `POST /v1/teams/:id/members` |
+| `remove_team_member` | write | no | `DELETE /v1/teams/:id/members/:id` |
+| `delete_team` | destructive | no | `DELETE /v1/teams/:id` |
+| `create_export_job` | write | no | `POST /v3/export-jobs` |
+| `report_export_job` | write | no | `POST /v3/export-job-events` |
+| `update_export_job_items` | write | no | `PUT /v3/export-jobs/:id/items` |
+| `create_account` | write | no | `POST /v1/chart-of-accounts` |
+| `update_account` | write | no | `GET /v1/chart-of-accounts/:id`, `PUT /v1/chart-of-accounts/:id` |
+| `delete_account` | destructive | no | `POST /v1/accounting-entries:search`, `DELETE /v1/chart-of-accounts/:id` |
+| `create_tax_code` | write | no | `POST /v0/tax-codes` |
+| `update_tax_code` | write | no | `PUT /v0/tax-codes/:id` |
+| `delete_tax_code` | destructive | no | `DELETE /v0/tax-codes/:id` |
+| `create_bookkeeping_category` | write | no | `POST /v1/bookkeeping-categories` |
+| `update_bookkeeping_category` | write | no | `PUT /v1/bookkeeping-categories/:id` |
+| `delete_bookkeeping_category` | destructive | no | `DELETE /v1/bookkeeping-categories/:id` |
+| `delete_employee` | destructive | no | `DELETE /v2/employees/:id` |
 
-The guarded REST read (`pleo_rest_read`) and the prepare/commit write tools
-stay in the MCP server only: a free-form read cannot be described by one
-upstream path, and the gateway has no write tools.
+The guarded REST read (`pleo_rest_read`) and the prepare/commit pair stay in
+the MCP server only: a free-form read or write cannot be described by one
+upstream path. The changes in the gateway are the named tools above; they
+run only when the host's policy sets `enableWrites`.
 
 **Instance policy.** With `policy: { enableWrites, disabledTools, audit }`
 the host decides the instance's policy: the instance then reads none of
