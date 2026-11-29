@@ -39,6 +39,52 @@ const ALLOWED_READ_TOOLS = new Set([
   'pleo_list_export_items',
   'pleo_rest_read',
   'pleo_prepare_request',
+  'pleo_get_company_balance',
+  'pleo_search_accounting_entries',
+  'pleo_get_accounting_entry',
+  'pleo_search_receipts',
+  'pleo_get_receipt',
+  'pleo_list_tag_groups',
+  'pleo_search_tags',
+  'pleo_get_tag_group_usage',
+  'pleo_search_tax_codes',
+  'pleo_list_bookkeeping_categories',
+  'pleo_search_teams',
+  'pleo_get_team',
+  'pleo_get_export_job_item',
+]);
+
+/** The named change tools (src/tools/pleo-actions.ts): they run only when writes are enabled. */
+export const WRITE_TOOLS: ReadonlySet<string> = new Set([
+  'pleo_create_vendor',
+  'pleo_update_vendor',
+  'pleo_archive_vendor',
+  'pleo_activate_vendor',
+  'pleo_create_tag_group',
+  'pleo_update_tag_group',
+  'pleo_delete_tag_group',
+  'pleo_create_tag',
+  'pleo_update_tag',
+  'pleo_archive_tags',
+  'pleo_delete_tag',
+  'pleo_attach_receipt',
+  'pleo_create_team',
+  'pleo_update_team',
+  'pleo_add_team_members',
+  'pleo_remove_team_member',
+  'pleo_delete_team',
+  'pleo_create_export_job',
+  'pleo_report_export_job',
+  'pleo_update_export_job_items',
+  'pleo_create_account',
+  'pleo_update_account',
+  'pleo_delete_account',
+  'pleo_create_tax_code',
+  'pleo_update_tax_code',
+  'pleo_delete_tax_code',
+  'pleo_create_bookkeeping_category',
+  'pleo_update_bookkeeping_category',
+  'pleo_delete_employee',
 ]);
 
 export function checkToolPolicy(toolName: string): PleoPolicyDecision {
@@ -51,7 +97,7 @@ export function checkToolPolicy(toolName: string): PleoPolicyDecision {
     return { allowed: true, reason: 'read-only or dry-run Pleo tool' };
   }
 
-  if (toolName === 'pleo_commit_prepared_request') {
+  if (toolName === 'pleo_commit_prepared_request' || WRITE_TOOLS.has(toolName)) {
     return checkWritesEnabled();
   }
 

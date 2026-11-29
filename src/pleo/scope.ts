@@ -22,7 +22,7 @@ export type AuditSink = (record: Readonly<Record<string, unknown>>) => void | Pr
 
 /** Policy given by an embedding host for one gateway instance. */
 export interface InstancePolicy {
-  /** Allow write tools. Default false. The gateway has no write tools today. */
+  /** Allow the change tools (riskLevel write or destructive). Default false. */
   enableWrites?: boolean;
   /** Tools turned off on this instance, with or without the `pleo_` prefix. Must name gateway tools. */
   disabledTools?: readonly string[];
