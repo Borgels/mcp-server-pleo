@@ -294,14 +294,13 @@ export const PLEO_CAPABILITIES: PleoCapability[] = [
   action('pleo_update_export_job_items', 'Update Export Job Items', 'Report exported or failed entries.', 'write', ['export-jobs:write'], ['export', 'items']),
   action('pleo_create_account', 'Create Account', 'Add an account to the chart of accounts.', 'write', ['accounts:write'], ['account', 'chart of accounts']),
   action('pleo_update_account', 'Update Account', 'Change or archive an account.', 'write', ['accounts:read', 'accounts:write'], ['account', 'chart of accounts']),
-  action('pleo_delete_account', 'Delete Account', 'Delete an unused account.', 'write', ['accounts:write', 'accounting-entries:read'], ['account', 'delete']),
+  action('pleo_delete_account', 'Delete Account', 'Delete an unused account.', 'write', ['accounts:read', 'accounts:write', 'accounting-entries:read'], ['account', 'delete']),
   action('pleo_create_tax_code', 'Create Tax Code', 'Add a VAT code.', 'write', ['tax-codes:write'], ['vat', 'tax code']),
   action('pleo_update_tax_code', 'Update Tax Code', 'Change a VAT code.', 'write', ['tax-codes:write'], ['vat', 'tax code']),
-  action('pleo_delete_tax_code', 'Delete Tax Code', 'Delete a VAT code.', 'write', ['tax-codes:write'], ['vat', 'delete']),
+  action('pleo_delete_tax_code', 'Delete Tax Code', 'Delete a VAT code no entry uses.', 'write', ['tax-codes:read', 'tax-codes:write', 'accounting-entries:read'], ['vat', 'delete']),
   action('pleo_create_bookkeeping_category', 'Create Bookkeeping Category', 'Add a bookkeeping category.', 'write', ['categories:write'], ['category']),
   action('pleo_update_bookkeeping_category', 'Update Bookkeeping Category', 'Change a bookkeeping category.', 'write', ['categories:write'], ['category']),
-  action('pleo_delete_bookkeeping_category', 'Delete Bookkeeping Category', 'Delete a bookkeeping category.', 'write', ['categories:write'], ['category', 'delete']),
-  action('pleo_delete_employee', 'Delete Employee', 'Remove an employee from Pleo.', 'write', [], ['employee', 'delete', 'offboarding']),
+  action('pleo_delete_employee', 'Delete Employee', 'Remove an employee with no history in Pleo.', 'write', ['users:read', 'accounting-entries:read'], ['employee', 'delete', 'offboarding']),
 ];
 
 /** Capabilities matching the query, best first; only those in `offered` when it is given (a gateway instance). */

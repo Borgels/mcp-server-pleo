@@ -117,13 +117,12 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   update_export_job_items: { jobId: ID, items: [{ accountingEntryId: ID, status: 'successful' }] },
   create_account: { companyId: COMPANY, externalId: '1000', name: 'Kontorartikler' },
   update_account: { accountId: ID, name: 'Kontorartikler og tryksager' },
-  delete_account: { companyId: COMPANY, accountId: ID },
+  delete_account: { accountId: ID },
   create_tax_code: { companyId: COMPANY, name: 'Indgående moms', rate: 25, type: 'inclusive' },
   update_tax_code: { taxCodeId: ID, companyId: COMPANY, name: 'Indgående moms', rate: 25, type: 'inclusive' },
   delete_tax_code: { taxCodeId: ID },
   create_bookkeeping_category: { companyId: COMPANY, name: 'Software', categoryGroupId: ID },
   update_bookkeeping_category: { categoryId: ID, name: 'Software', categoryGroupId: ID },
-  delete_bookkeeping_category: { categoryId: ID },
   delete_employee: { employeeId: ID },
 };
 
@@ -184,15 +183,17 @@ const RISKS: Array<[string, string]> = [
   ['delete_tax_code', 'destructive'],
   ['create_bookkeeping_category', 'write'],
   ['update_bookkeeping_category', 'write'],
-  ['delete_bookkeeping_category', 'destructive'],
   ['delete_employee', 'destructive'],
 ];
 
 /** Pleo's answers as the change tools read them: a tag names its group, a usage lists no use, a search finds nothing. */
 function pleoLike(url: string | URL | Request, init?: RequestInit): Response {
   const path = new URL(String(url)).pathname;
-  if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [] } });
-  if ((init?.method ?? 'GET') === 'GET' && /^\/v0\/tags\/[^/]+$/.test(path)) return jsonResponse({ data: { id: ID, groupId: ID, code: 'P-100', archived: false } });
+  if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [{ id: ID, count: 0 }] } });
+  // One record read by id: it names itself, its company and its group, as the deletions check.
+  if ((init?.method ?? 'GET') === 'GET' && new RegExp(`/${ID}$`).test(path)) {
+    return jsonResponse({ data: { id: ID, companyId: COMPANY, groupId: ID, code: 'P-100', archived: false } });
+  }
   return jsonResponse({ data: [] });
 }
 

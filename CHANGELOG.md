@@ -15,8 +15,8 @@
   update, archive, delete), receipts and tags on card purchases
   (`attach_receipt`), teams (create, update, add and remove members,
   delete), export jobs (create, report status, update items), and setup:
-  chart of accounts, VAT codes, bookkeeping categories and deleting an
-  employee. The full list with the Pleo requests is in the README.
+  chart of accounts, VAT codes, bookkeeping categories (create and update)
+  and removing an employee. The full list with the Pleo requests is in the README.
 - None of the tools moves money (Pleo's external API has no card, payment
   or reimbursement endpoint, and a vendor holds no bank details), and no
   tool takes a recipient or an account number.
@@ -25,9 +25,14 @@
   and who was not; `remove_team_member` says when the employee was not a
   member; `attach_receipt` says whether the receipt reached the purchase or
   the receipt inbox.
-- Deleting a tag, a tag group or an account asks Pleo first and deletes
-  nothing when an expense or accounting entry uses it; the error starts with
-  `Not deleted:`.
+- Every deletion proves first that there is no history, and deletes nothing
+  when there is or Pleo does not show it; the error starts with
+  `Not deleted:`. A tag must be on its group's usage list with no expense; a
+  tag group's every tag, archived ones included, likewise; an account or VAT
+  code has no accounting entry in its own company; an employee has no
+  accounting entry of any family and no receipt. A deletion answers with what
+  was read under `before`. Deleting a bookkeeping category is not offered:
+  its use cannot be shown with Pleo's API.
 - The change tools run only when writes are enabled: `PLEO_ENABLE_WRITES`
   for the MCP server, `policy.enableWrites` for an embedded gateway.
 - `GatewayUpstreamOperation.method` can now be `PUT`, `PATCH` or `DELETE`.

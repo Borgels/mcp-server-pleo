@@ -88,7 +88,7 @@ describe('Pleo change tools', () => {
   it('delete a tag no expense uses, and say what was deleted', async () => {
     const { calls, fetchImpl } = pleo((method, path) => {
       if (path === `/v0/tags/${ID}` && method === 'GET') return jsonResponse({ data: { id: ID, groupId: GROUP } });
-      if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [{ id: GROUP, count: 9 }] } });
+      if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [{ id: ID, count: 0 }, { id: GROUP, count: 9 }] } });
       return undefined;
     });
     const result = await gateway(fetchImpl).callTool('delete_tag', { tagId: ID });
@@ -98,7 +98,7 @@ describe('Pleo change tools', () => {
       `GET /v0/tag-groups/${GROUP}/usage`,
       `DELETE /v0/tags/${ID}`,
     ]);
-    expect(result.structuredContent).toEqual({ done: 'tag deleted', tagId: ID, groupId: GROUP });
+    expect(result.structuredContent).toMatchObject({ done: 'tag deleted', tagId: ID, groupId: GROUP });
   });
 
   it('do not delete a tag group when Pleo does not say how it is used', async () => {
@@ -109,15 +109,144 @@ describe('Pleo change tools', () => {
     expect(calls.some(c => c.method === 'DELETE')).toBe(false);
   });
 
-  it('do not delete an account that accounting entries use', async () => {
-    const { calls, fetchImpl } = pleo((method, path) =>
-      method === 'POST' && path === '/v1/accounting-entries:search' ? jsonResponse({ data: [{ id: 'e1' }], pagination: {} }) : undefined,
-    );
-    const result = await gateway(fetchImpl).callTool('delete_account', { companyId: COMPANY, accountId: ID });
+  it('do not delete an account that accounting entries use, searched in the account\'s own company', async () => {
+    const OTHER = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+    const { calls, fetchImpl } = pleo((method, path) => {
+      if (method === 'GET') return jsonResponse({ data: { id: ID, companyId: OTHER, code: '2750' } });
+      if (method === 'POST' && path === '/v1/accounting-entries:search') return jsonResponse({ data: [{ id: 'e1' }], pagination: {} });
+      return undefined;
+    });
+    const result = await gateway(fetchImpl).callTool('delete_account', { accountId: ID });
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toMatch(/^Not deleted: accounting entries/);
-    expect(calls[0]!.body).toEqual({ accountIds: [ID], includeDeleted: true });
+    expect(new URL(String(fetchImpl.mock.calls[1]![0])).searchParams.get('company_id')).toBe(OTHER);
+    expect(calls[1]!.body).toEqual({ accountIds: [ID], includeDeleted: true });
     expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('do not delete an account when Pleo does not say whose it is', async () => {
+    const { calls, fetchImpl } = pleo(() => jsonResponse({ data: { id: ID } }));
+    const result = await gateway(fetchImpl).callTool('delete_account', { accountId: ID });
+    expect(result.content[0]!.text).toMatch(/^Not deleted: Pleo did not say/);
+    expect(calls.map(c => c.method)).toEqual(['GET']);
+  });
+
+  it('do not delete a tag that is missing from the usage list', async () => {
+    const { calls, fetchImpl } = pleo((method, path) => {
+      if (path === `/v0/tags/${ID}` && method === 'GET') return jsonResponse({ data: { id: ID, groupId: GROUP, archived: true } });
+      if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [{ id: GROUP, count: 0 }] } });
+      return undefined;
+    });
+    const result = await gateway(fetchImpl).callTool('delete_tag', { tagId: ID });
+    expect(result.content[0]!.text).toMatch(/^Not deleted: Pleo did not say/);
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('do not delete a tag group with an archived tag the usage list leaves out', async () => {
+    const { calls, fetchImpl } = pleo((method, path, body) => {
+      if (method === 'GET' && path === `/v0/tag-groups/${GROUP}`) return jsonResponse({ data: { id: GROUP, companyId: COMPANY } });
+      if (path === '/v0/tags:search') {
+        expect(body).toEqual({ tagGroupIds: [GROUP], includeArchived: true });
+        return jsonResponse({ data: [{ id: ID, archived: false }, { id: COMPANY, archived: true }], pagination: { hasNextPage: false } });
+      }
+      if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [{ id: ID, count: 0 }] } });
+      return undefined;
+    });
+    const result = await gateway(fetchImpl).callTool('delete_tag_group', { groupId: GROUP });
+    expect(result.content[0]!.text).toMatch(/^Not deleted: Pleo did not say/);
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('delete a tag group when every tag is on the usage list with no expense', async () => {
+    const { calls, fetchImpl } = pleo((method, path) => {
+      if (method === 'GET' && path === `/v0/tag-groups/${GROUP}`) return jsonResponse({ data: { id: GROUP, companyId: COMPANY, name: 'Projekter' } });
+      if (path === '/v0/tags:search') return jsonResponse({ data: [{ id: ID }], pagination: { hasNextPage: false } });
+      if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [{ id: ID, count: 0 }] } });
+      return undefined;
+    });
+    const result = await gateway(fetchImpl).callTool('delete_tag_group', { groupId: GROUP });
+    expect(result.isError).toBeUndefined();
+    expect(calls.at(-1)).toMatchObject({ method: 'DELETE', path: `/v0/tag-groups/${GROUP}` });
+    expect(result.structuredContent).toMatchObject({ done: 'tag group deleted', before: { name: 'Projekter', tags: 1 } });
+  });
+
+  it('do not delete a tag group whose tags go on beyond one page', async () => {
+    const { calls, fetchImpl } = pleo((method, path) => {
+      if (method === 'GET') return jsonResponse({ data: { id: GROUP, companyId: COMPANY } });
+      if (path === '/v0/tags:search') return jsonResponse({ data: [{ id: ID }], pagination: { hasNextPage: true } });
+      if (path.endsWith('/usage')) return jsonResponse({ data: { usages: [{ id: ID, count: 0 }] } });
+      return undefined;
+    });
+    const result = await gateway(fetchImpl).callTool('delete_tag_group', { groupId: GROUP });
+    expect(result.content[0]!.text).toMatch(/^Not deleted: Pleo did not say/);
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+  });
+
+  it('do not delete a VAT code that accounting entries use', async () => {
+    const { calls, fetchImpl } = pleo((method, path) => {
+      if (method === 'GET') return jsonResponse({ data: { id: ID, companyId: COMPANY } });
+      if (path === '/v1/accounting-entries:search') return jsonResponse({ data: [{ id: 'e1' }] });
+      return undefined;
+    });
+    const result = await gateway(fetchImpl).callTool('delete_tax_code', { taxCodeId: ID });
+    expect(result.content[0]!.text).toMatch(/^Not deleted: accounting entries in Pleo use this VAT code/);
+    expect(calls[1]!.body).toEqual({ taxCodeIds: [ID], includeDeleted: true });
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+  });
+
+  describe('removing an employee', () => {
+    const employee = () => jsonResponse({ data: { id: ID, companyId: COMPANY } });
+
+    it('refuses when the employee has an accounting entry of any kind, deleted ones included', async () => {
+      const { calls, fetchImpl } = pleo((method, path) => {
+        if (method === 'GET') return employee();
+        if (path === '/v1/accounting-entries:search') return jsonResponse({ data: [{ id: 'e1', family: 'MILEAGE' }] });
+        return jsonResponse({ data: [] });
+      });
+      const result = await gateway(fetchImpl).callTool('delete_employee', { employeeId: ID });
+      expect(result.content[0]!.text).toMatch(/^Not deleted: the employee has accounting entries or receipts/);
+      // No family filter: every kind of entry counts.
+      expect(calls[1]!.body).toEqual({ employeeIds: [ID], includeDeleted: true });
+      expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+    });
+
+    it('refuses when the employee has a receipt, also one in the inbox', async () => {
+      const { calls, fetchImpl } = pleo((method, path) => {
+        if (method === 'GET') return employee();
+        if (path === '/v1/accounting-entries/receipts:search') return jsonResponse({ data: [{ id: 'r1' }] });
+        return jsonResponse({ data: [] });
+      });
+      const result = await gateway(fetchImpl).callTool('delete_employee', { employeeId: ID });
+      expect(result.content[0]!.text).toMatch(/^Not deleted: the employee has/);
+      expect(calls[2]!.body).toEqual({ employeeIds: [ID], includeDeleted: true });
+      expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+    });
+
+    it('refuses when a list cannot be read, or Pleo does not say who the employee is', async () => {
+      for (const route of [
+        (method: string, path: string) => (method === 'GET' ? employee() : path.includes('receipts') ? jsonResponse({ data: [] }) : jsonResponse({})),
+        (method: string, path: string) => (method === 'GET' ? employee() : path.includes('receipts') ? jsonResponse({ error: 'x' }) : jsonResponse({ data: [] })),
+        (method: string) => (method === 'GET' ? jsonResponse({ data: { companyId: COMPANY } }) : jsonResponse({ data: [] })),
+        (method: string) => (method === 'GET' ? jsonResponse({ data: { id: ID } }) : jsonResponse({ data: [] })),
+      ]) {
+        const { calls, fetchImpl } = pleo(route);
+        const result = await gateway(fetchImpl).callTool('delete_employee', { employeeId: ID });
+        expect(result.content[0]!.text).toMatch(/^Not deleted: Pleo did not say/);
+        expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+      }
+    });
+
+    it('removes an employee with no entries and no receipts', async () => {
+      const { calls, fetchImpl } = pleo((method) => (method === 'GET' ? employee() : method === 'DELETE' ? undefined : jsonResponse({ data: [] })));
+      const result = await gateway(fetchImpl).callTool('delete_employee', { employeeId: ID });
+      expect(result.isError).toBeUndefined();
+      expect(calls.map(c => `${c.method} ${c.path}`)).toEqual([
+        `GET /v2/employees/${ID}`,
+        'POST /v1/accounting-entries:search',
+        'POST /v1/accounting-entries/receipts:search',
+        `DELETE /v2/employees/${ID}`,
+      ]);
+    });
   });
 
   it('say when the employee was not a member of the team', async () => {

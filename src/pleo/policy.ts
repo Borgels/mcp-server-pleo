@@ -84,7 +84,6 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   'pleo_delete_tax_code',
   'pleo_create_bookkeeping_category',
   'pleo_update_bookkeeping_category',
-  'pleo_delete_bookkeeping_category',
   'pleo_delete_employee',
 ]);
 

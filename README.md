@@ -189,18 +189,35 @@ when it returns one.
 - Setup: `pleo_create_account`, `pleo_update_account`, `pleo_delete_account`,
   `pleo_create_tax_code`, `pleo_update_tax_code`, `pleo_delete_tax_code`,
   `pleo_create_bookkeeping_category`, `pleo_update_bookkeeping_category`,
-  `pleo_delete_bookkeeping_category`, `pleo_delete_employee`.
+  `pleo_delete_employee`.
 
-A deletion of something that can carry bookkeeping history asks Pleo first
-and deletes nothing when it is in use: a tag or tag group on any expense
-(`GET /v0/tag-groups/:id/usage`), an account on any accounting entry. The
-answer then starts with `Not deleted:` and names what to do instead
-(archive).
+Every deletion first proves that what it deletes has no history in Pleo,
+and deletes nothing when it has, or when Pleo's answer does not show it
+(a missing record or list, a list that goes on beyond one page, a tag
+missing from the usage list):
+
+- `pleo_delete_tag`: the tag is read, and it must be on its group's usage
+  list (`GET /v0/tag-groups/:id/usage`) with no expense.
+- `pleo_delete_tag_group`: the group is read, all its tags are read with
+  archived ones (`POST /v0/tags:search`), and each must be on the usage list
+  with no expense.
+- `pleo_delete_account` and `pleo_delete_tax_code`: the account or VAT code
+  is read, and its own company is searched for accounting entries with it,
+  deleted ones included.
+- `pleo_delete_employee`: the employee is read, and their company is
+  searched for any accounting entry of theirs (every family, deleted ones
+  included) and any receipt of theirs.
+
+The answer then starts with `Not deleted:` and, where there is one, names
+what to do instead (archive). A successful deletion gives what was read
+under `before`. Deleting a bookkeeping category is not offered: Pleo's
+API cannot show whether one is used.
 
 Not covered: webhook subscriptions (they send company data to an address
 the caller chooses), App Marketplace installations (OAuth apps only),
 vendor CSV import (a file upload flow), tag group dimensions, bookkeeping
-category groups, bulk tag deletion, and the deprecated APIs.
+category groups, deleting a bookkeeping category (its use cannot be shown),
+bulk tag deletion, and the deprecated APIs.
 
 The key needs the matching write permissions, ticked when the key is
 created in Pleo (Settings, API Keys): `vendors:write`, `tag-groups:write`,
@@ -403,7 +420,7 @@ The module exports:
 | `activate_vendor` | write | no | `POST /v1/vendors/:id:activate` |
 | `create_tag_group` | write | no | `POST /v0/tag-groups` |
 | `update_tag_group` | write | no | `GET /v0/tag-groups/:id`, `PUT /v0/tag-groups/:id` |
-| `delete_tag_group` | destructive | no | `GET /v0/tag-groups/:id/usage`, `DELETE /v0/tag-groups/:id` |
+| `delete_tag_group` | destructive | no | `GET /v0/tag-groups/:id`, `POST /v0/tags:search`, `GET /v0/tag-groups/:id/usage`, `DELETE /v0/tag-groups/:id` |
 | `create_tag` | write | no | `POST /v0/tag-groups/:id/tags` |
 | `update_tag` | write | no | `GET /v0/tags/:id`, `PUT /v0/tags/:id` |
 | `archive_tags` | write | no | `POST /v0/tags/archive` |
@@ -419,14 +436,13 @@ The module exports:
 | `update_export_job_items` | write | no | `PUT /v3/export-jobs/:id/items` |
 | `create_account` | write | no | `POST /v1/chart-of-accounts` |
 | `update_account` | write | no | `GET /v1/chart-of-accounts/:id`, `PUT /v1/chart-of-accounts/:id` |
-| `delete_account` | destructive | no | `POST /v1/accounting-entries:search`, `DELETE /v1/chart-of-accounts/:id` |
+| `delete_account` | destructive | no | `GET /v1/chart-of-accounts/:id`, `POST /v1/accounting-entries:search`, `DELETE /v1/chart-of-accounts/:id` |
 | `create_tax_code` | write | no | `POST /v0/tax-codes` |
 | `update_tax_code` | write | no | `PUT /v0/tax-codes/:id` |
-| `delete_tax_code` | destructive | no | `DELETE /v0/tax-codes/:id` |
+| `delete_tax_code` | destructive | no | `GET /v0/tax-codes/:id`, `POST /v1/accounting-entries:search`, `DELETE /v0/tax-codes/:id` |
 | `create_bookkeeping_category` | write | no | `POST /v1/bookkeeping-categories` |
 | `update_bookkeeping_category` | write | no | `PUT /v1/bookkeeping-categories/:id` |
-| `delete_bookkeeping_category` | destructive | no | `DELETE /v1/bookkeeping-categories/:id` |
-| `delete_employee` | destructive | no | `DELETE /v2/employees/:id` |
+| `delete_employee` | destructive | no | `GET /v2/employees/:id`, `POST /v1/accounting-entries:search`, `POST /v1/accounting-entries/receipts:search`, `DELETE /v2/employees/:id` |
 
 The guarded REST read (`pleo_rest_read`) and the prepare/commit pair stay in
 the MCP server only: a free-form read or write cannot be described by one

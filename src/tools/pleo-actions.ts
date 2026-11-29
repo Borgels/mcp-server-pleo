@@ -91,6 +91,15 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
       async (input: Record<string, unknown>) => runAuditedTool(name, input, async () => call(input)),
     );
 
+  /**
+   * Refuses with `inUse` when one company has any accounting entry matching `filter`, deleted ones and every family
+   * included (no family filter is sent), and with our own text when Pleo does not answer with a list.
+   */
+  const noEntries = async (companyId: string, filter: Record<string, unknown>, inUse: string): Promise<void> => {
+    const answer = await client.post('/v1/accounting-entries:search', { company_id: companyId, limit: 1 }, { ...filter, includeDeleted: true });
+    if (wholeList(answer, 'which accounting entries there are').length > 0) throw new InUseError(inUse);
+  };
+
   // ---- Reads -------------------------------------------------------------------------------------------------
 
   read(
@@ -433,17 +442,32 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
   change(
     'pleo_delete_tag_group',
     'Delete Pleo Tag Group',
-    'Delete a tag group that no expense uses. Pleo is asked first; when any tag in the group is on an expense, nothing is deleted (archive it with update_tag_group instead). Requires tag-groups:read and tag-groups:write.',
+    'Delete a tag group that no expense uses. The group and every one of its tags, archived ones included, are read first, and each tag must be on Pleo\'s usage list with no expense; otherwise nothing is deleted (archive it with update_tag_group instead). Requires tag-groups:read and tag-groups:write.',
     { groupId: uuidSchema },
     async input => {
-      const used = usages(await client.get(`/v0/tag-groups/${pathParam(input.groupId)}/usage`)).reduce((sum, u) => sum + u.count, 0);
+      const group = dataOf(await client.get(`/v0/tag-groups/${pathParam(input.groupId)}`));
+      const companyId = idField(group, 'companyId', 'the company of the tag group');
+      const answer = await client.post(
+        '/v0/tags:search',
+        { company_id: companyId, limit: SEARCH_PAGE },
+        { tagGroupIds: [input.groupId], includeArchived: true },
+      );
+      const tags = wholeList(answer, 'the tags of the group');
+      const counts = usages(await client.get(`/v0/tag-groups/${pathParam(input.groupId)}/usage`));
+      let used = 0;
+      for (const tag of tags) {
+        const id = typeof tag.id === 'string' ? tag.id : undefined;
+        const count = id === undefined ? undefined : counts.get(id);
+        if (count === undefined) throw new Error('Not deleted: Pleo did not say how many expenses use every tag in the group, so its use could not be checked.');
+        used += count;
+      }
       if (used > 0) {
         throw new InUseError(
           `Not deleted: tags in this group are on ${used} expense(s) in Pleo. Archive the group instead (update_tag_group with archived true).`,
         );
       }
       await client.request({ method: 'DELETE', path: `/v0/tag-groups/${pathParam(input.groupId)}` });
-      return done('tag group deleted', { groupId: input.groupId });
+      return done('tag group deleted', { groupId: input.groupId, before: { name: group.name, code: group.code, tags: tags.length } });
     },
     true,
   );
@@ -499,12 +523,15 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
       const tag = dataOf(await client.get(`/v0/tags/${pathParam(input.tagId)}`));
       const groupId = typeof tag.groupId === 'string' ? tag.groupId : undefined;
       if (!groupId) throw new Error('Not deleted: Pleo did not say which tag group the tag belongs to, so its use could not be checked.');
-      const used = usages(await client.get(`/v0/tag-groups/${pathParam(groupId)}/usage`)).find(u => u.id === input.tagId)?.count ?? 0;
+      const used = usages(await client.get(`/v0/tag-groups/${pathParam(groupId)}/usage`)).get(input.tagId);
+      if (used === undefined) {
+        throw new Error('Not deleted: Pleo did not say how many expenses use the tag, so its use could not be checked.');
+      }
       if (used > 0) {
         throw new InUseError(`Not deleted: the tag is on ${used} expense(s) in Pleo. Archive it instead (archive_tags).`);
       }
       await client.request({ method: 'DELETE', path: `/v0/tags/${pathParam(input.tagId)}` });
-      return done('tag deleted', { tagId: input.tagId, groupId });
+      return done('tag deleted', { tagId: input.tagId, groupId, before: { code: tag.code, name: tag.name, archived: tag.archived } });
     },
     true,
   );
@@ -774,20 +801,14 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
   change(
     'pleo_delete_account',
     'Delete Pleo Account',
-    'Delete an account from the chart of accounts when no accounting entry uses it. Pleo is asked first; when one does, nothing is deleted (archive it with update_account instead). Requires accounts:write and accounting-entries:read.',
-    { companyId: uuidSchema, accountId: uuidSchema },
+    'Delete an account from the chart of accounts when no accounting entry uses it. The account is read first, and its own company is searched for entries on it, deleted ones included; when there is one, or Pleo does not say, nothing is deleted (archive it with update_account instead). Requires accounts:read, accounts:write and accounting-entries:read.',
+    { accountId: uuidSchema },
     async input => {
-      const answer = await client.post(
-        '/v1/accounting-entries:search',
-        { company_id: input.companyId, limit: 1 },
-        { accountIds: [input.accountId], includeDeleted: true },
-      );
-      const rows = (answer as { data?: unknown })?.data;
-      if (!Array.isArray(rows) || rows.length > 0) {
-        throw new InUseError('Not deleted: accounting entries in Pleo use this account. Archive it instead (update_account with archived true).');
-      }
+      const account = dataOf(await client.get(`/v1/chart-of-accounts/${pathParam(input.accountId)}`));
+      const companyId = idField(account, 'companyId', 'the company of the account');
+      await noEntries(companyId, { accountIds: [input.accountId] }, 'Not deleted: accounting entries in Pleo use this account. Archive it instead (update_account with archived true).');
       await client.request({ method: 'DELETE', path: `/v1/chart-of-accounts/${pathParam(input.accountId)}` });
-      return done('account deleted', { accountId: input.accountId });
+      return done('account deleted', { accountId: input.accountId, before: { code: account.code, name: account.name, archived: account.archived } });
     },
     true,
   );
@@ -828,11 +849,14 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
   change(
     'pleo_delete_tax_code',
     'Delete Pleo Tax Code',
-    'Delete a VAT code. Requires tax-codes:write.',
+    'Delete a VAT code that no accounting entry uses. The code is read first, and its own company is searched for entries with it, deleted ones included; when there is one, or Pleo does not say, nothing is deleted (archive it with update_tax_code instead). Requires tax-codes:read, tax-codes:write and accounting-entries:read.',
     { taxCodeId: uuidSchema },
     async input => {
+      const taxCode = dataOf(await client.get(`/v0/tax-codes/${pathParam(input.taxCodeId)}`));
+      const companyId = idField(taxCode, 'companyId', 'the company of the VAT code');
+      await noEntries(companyId, { taxCodeIds: [input.taxCodeId] }, 'Not deleted: accounting entries in Pleo use this VAT code. Archive it instead (update_tax_code with archived true).');
       await client.request({ method: 'DELETE', path: `/v0/tax-codes/${pathParam(input.taxCodeId)}` });
-      return done('tax code deleted', { taxCodeId: input.taxCodeId });
+      return done('tax code deleted', { taxCodeId: input.taxCodeId, before: { code: taxCode.code, name: taxCode.name, rate: taxCode.rate } });
     },
     true,
   );
@@ -869,37 +893,70 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
   );
 
   change(
-    'pleo_delete_bookkeeping_category',
-    'Delete Pleo Bookkeeping Category',
-    'Delete a bookkeeping category. Requires categories:write.',
-    { categoryId: uuidSchema },
-    async input => {
-      await client.request({ method: 'DELETE', path: `/v1/bookkeeping-categories/${pathParam(input.categoryId)}` });
-      return done('bookkeeping category deleted', { categoryId: input.categoryId });
-    },
-    true,
-  );
-
-  change(
     'pleo_delete_employee',
     'Delete Pleo Employee',
-    'Remove an employee from Pleo: the person loses access, their cards are destroyed and they leave their team. Their expenses stay.',
+    'Remove an employee who has no history in Pleo: the person loses access, their cards are destroyed and they leave their team. The employee is read first, and their company is searched for any accounting entry (card purchases, expenses, mileage, per diems, reimbursements and the rest, deleted ones included) and any receipt of theirs; when there is one, or Pleo does not say, nothing is deleted. Requires users:read and accounting-entries:read.',
     { employeeId: uuidSchema },
     async input => {
+      const employee = dataOf(await client.get(`/v2/employees/${pathParam(input.employeeId)}`));
+      const companyId = idField(employee, 'companyId', 'the company of the employee');
+      if (employee.id !== input.employeeId) throw new Error('Not deleted: Pleo did not say who the employee is, so their history could not be checked.');
+      const inUse = 'Not deleted: the employee has accounting entries or receipts in Pleo, so they have history there.';
+      await noEntries(companyId, { employeeIds: [input.employeeId] }, inUse);
+      const receipts = await client.post(
+        '/v1/accounting-entries/receipts:search',
+        { company_id: companyId, limit: 1 },
+        { employeeIds: [input.employeeId], includeDeleted: true },
+      );
+      if (wholeList(receipts, 'the receipts of the employee').length > 0) throw new InUseError(inUse);
       await client.request({ method: 'DELETE', path: `/v2/employees/${pathParam(input.employeeId)}` });
-      return done('employee deleted', { employeeId: input.employeeId });
+      return done('employee deleted', { employeeId: input.employeeId, before: { companyId } });
     },
     true,
   );
 }
 
-/** The per-tag counts of a tag group usage answer. */
-function usages(answer: unknown): Array<{ id: string; count: number }> {
+/** The largest page a check reads; a list that may go on beyond it is not taken as complete. */
+const SEARCH_PAGE = 500;
+
+/**
+ * The per-tag counts of a tag group usage answer, by tag id. A row without a whole, non-negative count is not taken as
+ * zero: it is left out, so the tag counts as not shown, and the caller refuses.
+ */
+function usages(answer: unknown): Map<string, number> {
   const list = dataOf(answer).usages;
   if (!Array.isArray(list)) {
     throw new Error('Not deleted: Pleo did not say how many expenses use the tags, so their use could not be checked.');
   }
-  return list
-    .filter((u): u is { id: string; count: number } => !!u && typeof u === 'object' && typeof (u as { id?: unknown }).id === 'string')
-    .map(u => ({ id: u.id, count: typeof u.count === 'number' && Number.isFinite(u.count) ? u.count : 1 }));
+  const counts = new Map<string, number>();
+  for (const u of list) {
+    if (!u || typeof u !== 'object') continue;
+    const { id, count } = u as { id?: unknown; count?: unknown };
+    if (typeof id === 'string' && typeof count === 'number' && Number.isInteger(count) && count >= 0) counts.set(id, count);
+  }
+  return counts;
+}
+
+/**
+ * The rows of a search answer `{ data: [...] }` when they are the whole list: a missing list, or one Pleo says goes on
+ * (a next page, or a full page), is refused with `what` named, never taken as complete.
+ */
+function wholeList(answer: unknown, what: string): Array<Record<string, unknown>> {
+  const record = answer && typeof answer === 'object' ? (answer as Record<string, unknown>) : {};
+  const rows = record.data;
+  if (!Array.isArray(rows)) throw new Error(`Not deleted: Pleo did not say ${what}, so the history could not be checked.`);
+  const page = record.pagination && typeof record.pagination === 'object' ? (record.pagination as Record<string, unknown>) : {};
+  if (page.hasNextPage === true || rows.length >= SEARCH_PAGE) {
+    throw new Error(`Not deleted: Pleo did not say ${what} on one page, so the history could not be checked.`);
+  }
+  return rows.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object');
+}
+
+/** A UUID field of a record Pleo returned; anything else stops the deletion. */
+function idField(record: Record<string, unknown>, field: string, what: string): string {
+  const value = record[field];
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+    throw new Error(`Not deleted: Pleo did not say ${what}, so the history could not be checked.`);
+  }
+  return value;
 }

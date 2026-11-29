@@ -428,7 +428,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     description: 'Delete a tag group no expense uses; checked first.',
     riskLevel: 'destructive',
     summary: 'Pleo tag group deleted.',
-    upstream: [get('/v0/tag-groups/:id/usage'), del('/v0/tag-groups/:id')],
+    upstream: [get('/v0/tag-groups/:id'), post('/v0/tags:search'), get('/v0/tag-groups/:id/usage'), del('/v0/tag-groups/:id')],
   },
   {
     name: 'create_tag',
@@ -556,7 +556,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     description: 'Delete an account no entry uses; checked first.',
     riskLevel: 'destructive',
     summary: 'Pleo account deleted.',
-    upstream: [post('/v1/accounting-entries:search'), del('/v1/chart-of-accounts/:id')],
+    upstream: [get('/v1/chart-of-accounts/:id'), post('/v1/accounting-entries:search'), del('/v1/chart-of-accounts/:id')],
   },
   {
     name: 'create_tax_code',
@@ -577,10 +577,10 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   {
     name: 'delete_tax_code',
     title: 'Delete Pleo tax code',
-    description: 'Delete a VAT code.',
+    description: 'Delete a VAT code no entry uses; checked first.',
     riskLevel: 'destructive',
     summary: 'Pleo tax code deleted.',
-    upstream: [del('/v0/tax-codes/:id')],
+    upstream: [get('/v0/tax-codes/:id'), post('/v1/accounting-entries:search'), del('/v0/tax-codes/:id')],
   },
   {
     name: 'create_bookkeeping_category',
@@ -599,20 +599,12 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     upstream: [put('/v1/bookkeeping-categories/:id')],
   },
   {
-    name: 'delete_bookkeeping_category',
-    title: 'Delete Pleo bookkeeping category',
-    description: 'Delete a bookkeeping category.',
-    riskLevel: 'destructive',
-    summary: 'Pleo bookkeeping category deleted.',
-    upstream: [del('/v1/bookkeeping-categories/:id')],
-  },
-  {
     name: 'delete_employee',
     title: 'Delete Pleo employee',
-    description: 'Remove an employee from Pleo; their expenses stay.',
+    description: 'Remove an employee with no entries or receipts; checked first.',
     riskLevel: 'destructive',
     summary: 'Pleo employee deleted.',
-    upstream: [del('/v2/employees/:id')],
+    upstream: [get('/v2/employees/:id'), post('/v1/accounting-entries:search'), post('/v1/accounting-entries/receipts:search'), del('/v2/employees/:id')],
   },
 ];
 
