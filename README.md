@@ -184,15 +184,19 @@ that call.
   `performedAt`, `id`, `bookkeepingDate`, one `sortingOrder` each). Each entry
   in a compact form: `amount` is Pleo's `transactionValue`, `companyAmount`
   its `totalBillValue`, and an all-zero `accountId` (no account chosen) is
-  `null`. `nextCursor` is given as `after` for the next page.
+  `null`. `nextCursor` is given as `after` for the next page. With
+  `withNames: true` each entry also has `names`: the employee, team, account
+  ("code name"), VAT code and tags with their tag groups behind the ids,
+  looked up in Pleo only for the kinds the page holds (`null` where the entry
+  has no id). That needs `employees:read`, `team:read`, `accounts:read`,
+  `tax-codes:read` and `tag-groups:read` as well. What waits for review is a
+  search with `reviewStatus` (for example `WAITING_FOR_REVIEWER`) and
+  `withNames`.
 - `pleo_expense_summary` — spend in a period grouped by one or two of
   `account`, `team`, `tag` (with `tagGroupId`), `merchant`, `family` or
   `month`, with Pleo's names, totals, counts, entries without a value
-  (`unassigned`) and, with `compareWithPrevious`, the period just before:
-  for whole calendar months given as dates (from the first to the last day
-  of a month) the same number of months back, so November is compared with
-  October, a quarter with the quarter before and March with February, leap
-  years included; for any other range the same length just before. Filters:
+  (`unassigned`). To compare with another period, ask for each period on its
+  own. Filters:
   families, teams, tags, accounts, status and review status. **No line per
   employee**, so a host can give a role the totals without each person's
   purchases. **The limit of totals:** a small group can still show one
@@ -207,13 +211,22 @@ that call.
   separately.
 - `pleo_expenses_missing_receipts` — card purchases and out-of-pocket
   expenses without a receipt, per employee with name and email, oldest first;
-  `olderThanDays` keeps only the old ones. The last 90 days by default.
+  `olderThanDays` keeps only the old ones. The last 90 days by default. An
+  expense whose receipt is marked as lost in Pleo is not missing: Pleo's Lost
+  Receipt feature attaches a generated receipt (receipt source
+  `LOST_RECEIPT`), so the expense has a receipt like any other.
 - `pleo_month_end_status` — what stands between a period and the export:
   `not_exported`, `missing_account`, `missing_receipt`, `missing_tag` (with
   `requiredTagGroupIds`), `waiting_for_review`, `rejected` and
   `export_failed`, each with a count, a total, up to ten example expenses and
   the `search_accounting_entries` filter that lists them all where Pleo has
-  one. `ready` is true only when every check is zero and everything was read.
+  one. Two states, both only when everything was read: `readyForExport` is
+  true when every entry not yet exported can be exported (none of them misses
+  an account, a receipt or a tag, waits for review, is rejected or failed in
+  an export job), and `exported` is true when every entry in the period is
+  exported. `exportable` counts the entries not yet exported with nothing in
+  the way, and their total. `not_exported` is listed as a check, but it is a
+  state, not something in the way.
   By bookkeeping date (entries with none yet by purchase date) or by purchase
   date. Each example is a single expense: its id, purchase time, merchant and
   amount. It names no employee, but the id leads to one through the other
@@ -221,17 +234,13 @@ that call.
   It is a tool for the bookkeeper: a host should offer it only to a role that
   may see single expenses. Failed export jobs are read newest first, and
   reading stops at jobs created before the period.
-- `pleo_review_queue` — expenses waiting for review and expenses rejected in
-  review, per review status and team, oldest first, with employee names.
-  Approving or rejecting is not in Pleo's external API.
 
 The summaries read every page of the period (100 entries a page) up to 5,000
 entries; `complete` says whether they saw everything, and when it is false the
 totals are a floor and the text says so. They sum Pleo's `totalBillValue` (the
 company's currency) and never add currencies together: an entry without a bill
 value in another currency is counted under `otherCurrencies`. Cancelled,
-rejected and deleted entries are left out unless asked for by status (the
-review queue keeps rejected ones). A request Pleo throttles (HTTP 429) or
+rejected and deleted entries are left out unless asked for by status. A request Pleo throttles (HTTP 429) or
 answers as briefly unavailable (HTTP 503) is asked again after `Retry-After`
 (at most 10 seconds) up to twice before the call fails with that status.
 
@@ -475,7 +484,7 @@ The module exports:
 | `search_accounts` | read | no | `POST /v1/chart-of-accounts:search` |
 | `search_tax_codes` | read | no | `POST /v0/tax-codes:search` |
 | `list_bookkeeping_categories` | read | no | `GET /v1/bookkeeping-category-aggregations` |
-| `search_accounting_entries` | read | no | `POST /v1/accounting-entries:search` |
+| `search_accounting_entries` | read | no | `POST /v1/accounting-entries:search`; with `withNames` also `GET /v2/employees`, `GET /v1/teams`, `POST /v1/chart-of-accounts:search`, `POST /v0/tax-codes:search`, `POST /v0/tags:search`, `GET /v0/tag-groups` |
 | `get_accounting_entry` | read | no | `GET /v1/accounting-entries/:id` |
 | `search_receipts` | read | no | `POST /v1/accounting-entries/receipts:search` |
 | `get_receipt` | read | no | `GET /v1/accounting-entries/:id/receipts/:id` |
@@ -491,7 +500,6 @@ The module exports:
 | `expense_summary_by_employee` | read | no | `POST /v1/accounting-entries:search`, `GET /v2/employees`, `POST /v1/chart-of-accounts:search`, `GET /v1/teams`, `POST /v0/tags:search` |
 | `expenses_missing_receipts` | read | no | `POST /v1/accounting-entries:search`, `GET /v2/employees` |
 | `month_end_status` | read | no | `POST /v1/accounting-entries:search`, `GET /v3/export-jobs`, `GET /v3/export-jobs/:id/items` |
-| `review_queue` | read | no | `POST /v1/accounting-entries:search`, `GET /v1/teams`, `GET /v2/employees` |
 | `create_vendor` | write | no | `POST /v1/vendors` |
 | `update_vendor` | write | no | `GET /v1/vendors/:id`, `PUT /v1/vendors/:id` |
 | `archive_vendor` | write | no | `POST /v1/vendors/:id:archive` |

@@ -288,10 +288,19 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   {
     name: 'search_accounting_entries',
     title: 'Search Pleo accounting entries',
-    description: "Search expenses and other accounting entries of a company with all of Pleo's filters; one page in a fixed form.",
+    description:
+      "Search expenses and other accounting entries of a company with all of Pleo's filters; one page in a fixed form, optionally with the names behind the ids.",
     riskLevel: 'read',
     summary: 'Pleo accounting entries.',
-    upstream: [post('/v1/accounting-entries:search')],
+    upstream: [
+      post('/v1/accounting-entries:search'),
+      get('/v2/employees'),
+      get('/v1/teams'),
+      post('/v1/chart-of-accounts:search'),
+      post('/v0/tax-codes:search'),
+      post('/v0/tags:search'),
+      get('/v0/tag-groups'),
+    ],
   },
   {
     name: 'get_accounting_entry',
@@ -385,7 +394,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     name: 'expense_summary',
     title: 'Summarise Pleo spend',
     description:
-      'Spend in a period by account, team, tag, merchant, family or month, with names, totals and the period before. No line per employee.',
+      'Spend in a period by account, team, tag, merchant, family or month, with names and totals. No line per employee.',
     riskLevel: 'read',
     summary: 'Pleo spend summary.',
     upstream: [post('/v1/accounting-entries:search'), post('/v1/chart-of-accounts:search'), get('/v1/teams'), post('/v0/tags:search')],
@@ -415,18 +424,10 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   {
     name: 'month_end_status',
     title: 'Pleo month-end status',
-    description: 'What stands between a period and the export to the accounting system, with counts, totals and example expenses (id, time, merchant, amount). For the bookkeeper.',
+    description: 'What stands between a period and the export to the accounting system, with counts, totals and example expenses (id, time, merchant, amount), whether it is ready for export and whether it is exported. For the bookkeeper.',
     riskLevel: 'read',
     summary: 'Pleo month-end status.',
     upstream: [post('/v1/accounting-entries:search'), get('/v3/export-jobs'), get('/v3/export-jobs/:id/items')],
-  },
-  {
-    name: 'review_queue',
-    title: 'Pleo review queue',
-    description: 'Expenses waiting for review or rejected, per review status and team, oldest first.',
-    riskLevel: 'read',
-    summary: 'Pleo review queue.',
-    upstream: [post('/v1/accounting-entries:search'), get('/v1/teams'), get('/v2/employees')],
   },
   {
     name: 'create_vendor',
