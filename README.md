@@ -165,6 +165,76 @@ Example:
 }
 ```
 
+### Accounting Entries And Summaries
+
+These answer in a fixed form: each declares an `outputSchema`, and its result
+has `structuredContent` and a text block with a short summary for people
+followed by the same data as JSON. Amounts are integers in minor units with
+their currency (`12,345.50 DKK` in the summary text). They only read: nothing
+is kept between calls, and every answer is worked out from Pleo's answers to
+that call.
+
+- `pleo_search_accounting_entries` — one page (1 to 100, default 50) of
+  accounting entries with all of Pleo's filters: performed, booked and settled
+  dates, `settled`, employees, accounts, teams, tags (`tagIds`, sent as
+  `tagRowIds`), tag groups without a tag (`tagGroupIdsUnset`), VAT codes,
+  payment currencies, families and sub-families, status, review status and
+  export status as Pleo's enums, `hasAccount`, `hasNote`,
+  `hasBookkeepingDate`, and sorting (`sortingKeys` `settledAt`,
+  `performedAt`, `id`, `bookkeepingDate`, one `sortingOrder` each). Each entry
+  in a compact form: `amount` is Pleo's `transactionValue`, `companyAmount`
+  its `totalBillValue`, and an all-zero `accountId` (no account chosen) is
+  `null`. `nextCursor` is given as `after` for the next page.
+- `pleo_expense_summary` — spend in a period grouped by one or two of
+  `account`, `team`, `tag` (with `tagGroupId`), `merchant`, `family` or
+  `month`, with Pleo's names, totals, counts, entries without a value
+  (`unassigned`) and, with `compareWithPrevious`, the period just before:
+  for whole calendar months given as dates (from the first to the last day
+  of a month) the same number of months back, so November is compared with
+  October, a quarter with the quarter before and March with February, leap
+  years included; for any other range the same length just before. Filters:
+  families, teams, tags, accounts, status and review status. **No line per
+  employee**, so a host can give a role the totals without each person's
+  purchases. **The limit of totals:** a small group can still show one
+  person's purchases. A team of one person (`teamIds`) grouped by merchant or
+  month, a tag used by one person, or `groupBy: ["team", "merchant"]` with a
+  one-person team shows that person's spending almost line by line. That is
+  fine for a role that may see team totals; a host that must hide what each
+  person bought should not offer this tool to such a role in a company with
+  very small teams.
+- `pleo_expense_summary_by_employee` — the same per employee with names,
+  optionally split further (`thenBy`). A separate tool so a host can grant it
+  separately.
+- `pleo_expenses_missing_receipts` — card purchases and out-of-pocket
+  expenses without a receipt, per employee with name and email, oldest first;
+  `olderThanDays` keeps only the old ones. The last 90 days by default.
+- `pleo_month_end_status` — what stands between a period and the export:
+  `not_exported`, `missing_account`, `missing_receipt`, `missing_tag` (with
+  `requiredTagGroupIds`), `waiting_for_review`, `rejected` and
+  `export_failed`, each with a count, a total, up to ten example expenses and
+  the `search_accounting_entries` filter that lists them all where Pleo has
+  one. `ready` is true only when every check is zero and everything was read.
+  By bookkeeping date (entries with none yet by purchase date) or by purchase
+  date. Each example is a single expense: its id, purchase time, merchant and
+  amount. It names no employee, but the id leads to one through the other
+  tools, and in a small company the merchant and time often tell who it was.
+  It is a tool for the bookkeeper: a host should offer it only to a role that
+  may see single expenses. Failed export jobs are read newest first, and
+  reading stops at jobs created before the period.
+- `pleo_review_queue` — expenses waiting for review and expenses rejected in
+  review, per review status and team, oldest first, with employee names.
+  Approving or rejecting is not in Pleo's external API.
+
+The summaries read every page of the period (100 entries a page) up to 5,000
+entries; `complete` says whether they saw everything, and when it is false the
+totals are a floor and the text says so. They sum Pleo's `totalBillValue` (the
+company's currency) and never add currencies together: an entry without a bill
+value in another currency is counted under `otherCurrencies`. Cancelled,
+rejected and deleted entries are left out unless asked for by status (the
+review queue keeps rejected ones). A request Pleo throttles (HTTP 429) or
+answers as briefly unavailable (HTTP 503) is asked again after `Retry-After`
+(at most 10 seconds) up to twice before the call fails with that status.
+
 ### Changes
 
 The change tools run only when writes are enabled (`PLEO_ENABLE_WRITES=true`,
@@ -375,7 +445,10 @@ The module exports:
   code (`http_<status>`, `timeout` or `error`), never as its message.
 - `pleoGatewayTools`: the definitions (`name` without prefix, `title`,
   `description`, `riskLevel`, `enabledByDefault`, `inputSchema` as JSON
-  Schema derived from the zod schema the call is validated with).
+  Schema derived from the zod schema the call is validated with, and
+  `outputSchema` for the tools that answer in a fixed form:
+  `search_accounting_entries` and the summaries). A summary makes the requests
+  its data needs: names are looked up only for what it found and grouped by.
 - `pleoToolCatalog`: the same tools, deeply frozen, with `upstream` (method
   and path of every Pleo request the tool may make) and `broad` (true when
   the input chooses what kind of thing is read). Hosts can build their own
@@ -414,6 +487,11 @@ The module exports:
 | `get_export_job` | read | no | `GET /v3/export-jobs/:id` |
 | `list_export_job_items` | read | no | `GET /v3/export-jobs/:id/items` |
 | `get_export_job_item` | read | no | `GET /v3/export-job-items` |
+| `expense_summary` | read | no | `POST /v1/accounting-entries:search`, `POST /v1/chart-of-accounts:search`, `GET /v1/teams`, `POST /v0/tags:search` |
+| `expense_summary_by_employee` | read | no | `POST /v1/accounting-entries:search`, `GET /v2/employees`, `POST /v1/chart-of-accounts:search`, `GET /v1/teams`, `POST /v0/tags:search` |
+| `expenses_missing_receipts` | read | no | `POST /v1/accounting-entries:search`, `GET /v2/employees` |
+| `month_end_status` | read | no | `POST /v1/accounting-entries:search`, `GET /v3/export-jobs`, `GET /v3/export-jobs/:id/items` |
+| `review_queue` | read | no | `POST /v1/accounting-entries:search`, `GET /v1/teams`, `GET /v2/employees` |
 | `create_vendor` | write | no | `POST /v1/vendors` |
 | `update_vendor` | write | no | `GET /v1/vendors/:id`, `PUT /v1/vendors/:id` |
 | `archive_vendor` | write | no | `POST /v1/vendors/:id:archive` |
@@ -465,7 +543,9 @@ Without `policy` it also reads `PLEO_ENABLE_WRITES`, `PLEO_POLICY_PATH` and
 `PLEO_AUDIT_LOG`, as described above.
 
 **Results.** A successful result has `structuredContent` and one text block:
-a short summary, a blank line, and the same data as compact JSON. The data
+a short summary, a blank line, and the same data as compact JSON. For a tool
+with an `outputSchema` the summary also holds the tool's own short text (counts
+and totals, no names), and `structuredContent` follows the schema. The data
 is redacted twice against the instance's secrets (the key and the Basic
 credential built from it: exact values, URL- and JSON-encoded forms and any
 piece of 6 characters or more, in strings, object keys and the string form

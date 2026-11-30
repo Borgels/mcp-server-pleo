@@ -17,6 +17,7 @@ import {
   verifyPreparedRequest,
 } from '../pleo/requests.js';
 import { registerPleoActions } from './pleo-actions.js';
+import { registerPleoSummaries } from './pleo-summaries.js';
 
 const uuidSchema = z.string().trim().uuid();
 const cursorSchema = z.string().trim().min(1).optional();
@@ -452,6 +453,7 @@ export function registerPleoTools(server: McpServer, client: PleoClient): void {
   );
 
   registerPleoActions(server, client);
+  registerPleoSummaries(server, client);
 }
 
 export async function runAuditedTool<T>(

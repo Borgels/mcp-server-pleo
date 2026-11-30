@@ -52,6 +52,11 @@ const ALLOWED_READ_TOOLS = new Set([
   'pleo_search_teams',
   'pleo_get_team',
   'pleo_get_export_job_item',
+  'pleo_expense_summary',
+  'pleo_expense_summary_by_employee',
+  'pleo_expenses_missing_receipts',
+  'pleo_month_end_status',
+  'pleo_review_queue',
 ]);
 
 /** The named change tools (src/tools/pleo-actions.ts): they run only when writes are enabled. */

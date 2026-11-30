@@ -70,6 +70,11 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * JSON Schema of `structuredContent` on a successful result, for the tools that answer in a fixed form
+   * (search_accounting_entries and the summaries). Absent for the others.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -113,6 +118,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** JSON Schema of `structuredContent`, for the tools that answer in a fixed form. */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** Every Pleo request the tool may make. Empty for a tool that does not call Pleo. */
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
@@ -281,7 +288,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   {
     name: 'search_accounting_entries',
     title: 'Search Pleo accounting entries',
-    description: 'Search expenses and other accounting entries of a company.',
+    description: "Search expenses and other accounting entries of a company with all of Pleo's filters; one page in a fixed form.",
     riskLevel: 'read',
     summary: 'Pleo accounting entries.',
     upstream: [post('/v1/accounting-entries:search')],
@@ -373,6 +380,53 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     riskLevel: 'read',
     summary: 'Pleo export job item.',
     upstream: [get('/v3/export-job-items')],
+  },
+  {
+    name: 'expense_summary',
+    title: 'Summarise Pleo spend',
+    description:
+      'Spend in a period by account, team, tag, merchant, family or month, with names, totals and the period before. No line per employee.',
+    riskLevel: 'read',
+    summary: 'Pleo spend summary.',
+    upstream: [post('/v1/accounting-entries:search'), post('/v1/chart-of-accounts:search'), get('/v1/teams'), post('/v0/tags:search')],
+  },
+  {
+    name: 'expense_summary_by_employee',
+    title: 'Summarise Pleo spend by employee',
+    description: 'Spend in a period per employee with names, optionally split further. Shows what each person spent.',
+    riskLevel: 'read',
+    summary: 'Pleo spend per employee.',
+    upstream: [
+      post('/v1/accounting-entries:search'),
+      get('/v2/employees'),
+      post('/v1/chart-of-accounts:search'),
+      get('/v1/teams'),
+      post('/v0/tags:search'),
+    ],
+  },
+  {
+    name: 'expenses_missing_receipts',
+    title: 'Pleo expenses missing receipts',
+    description: 'Expenses without a receipt per employee, oldest first.',
+    riskLevel: 'read',
+    summary: 'Pleo expenses missing receipts.',
+    upstream: [post('/v1/accounting-entries:search'), get('/v2/employees')],
+  },
+  {
+    name: 'month_end_status',
+    title: 'Pleo month-end status',
+    description: 'What stands between a period and the export to the accounting system, with counts, totals and example expenses (id, time, merchant, amount). For the bookkeeper.',
+    riskLevel: 'read',
+    summary: 'Pleo month-end status.',
+    upstream: [post('/v1/accounting-entries:search'), get('/v3/export-jobs'), get('/v3/export-jobs/:id/items')],
+  },
+  {
+    name: 'review_queue',
+    title: 'Pleo review queue',
+    description: 'Expenses waiting for review or rejected, per review status and team, oldest first.',
+    riskLevel: 'read',
+    summary: 'Pleo review queue.',
+    upstream: [post('/v1/accounting-entries:search'), get('/v1/teams'), get('/v2/employees')],
   },
   {
     name: 'create_vendor',
@@ -611,18 +665,28 @@ const GATEWAY_TOOLS: ReadonlyArray<{
 type RegisteredHandler = (input: Record<string, unknown>) => Promise<unknown>;
 interface RegisteredTool {
   inputSchema: z.ZodType;
+  outputSchema?: z.ZodType;
   handler: RegisteredHandler;
 }
 
 /**
  * The MCP server's tools as registered: the zod input schema (strict: an
- * unknown field is refused, not dropped) and the handler bound to `client`.
+ * unknown field is refused, not dropped), the output schema where the tool has
+ * one, and the handler bound to `client`.
  */
 function registeredTools(client: PleoClient): Map<string, RegisteredTool> {
   const tools = new Map<string, RegisteredTool>();
   const server = {
-    registerTool(name: string, config: { inputSchema?: z.ZodRawShape }, handler: RegisteredHandler): void {
-      tools.set(name, { inputSchema: z.strictObject(config.inputSchema ?? {}), handler });
+    registerTool(
+      name: string,
+      config: { inputSchema?: z.ZodRawShape; outputSchema?: z.ZodRawShape },
+      handler: RegisteredHandler,
+    ): void {
+      tools.set(name, {
+        inputSchema: z.strictObject(config.inputSchema ?? {}),
+        ...(config.outputSchema ? { outputSchema: z.object(config.outputSchema) } : {}),
+        handler,
+      });
     },
   };
   registerPleoTools(server as never, client);
@@ -634,9 +698,9 @@ function registeredTools(client: PleoClient): Map<string, RegisteredTool> {
  * is validated with. `format` is dropped: validators such as Ajv reject
  * unknown formats in strict mode, and zod checks the values when the call runs.
  */
-function toJsonSchema(schema: z.ZodType): GatewayJsonObject {
+function toJsonSchema(schema: z.ZodType, io: 'input' | 'output' = 'input'): GatewayJsonObject {
   const { $schema: _ignored, ...json } = z.toJSONSchema(schema, {
-    io: 'input',
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
     },
@@ -671,6 +735,7 @@ function definition(tool: (typeof GATEWAY_TOOLS)[number]): GatewayToolDefinition
     riskLevel: tool.riskLevel,
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(registered.inputSchema),
+    ...(registered.outputSchema ? { outputSchema: toJsonSchema(registered.outputSchema, 'output') } : {}),
   };
 }
 
@@ -931,6 +996,14 @@ function normalizeResult(result: unknown, redactor: SecretRedactor, summary: str
 
   const content = (result as { content: Array<{ type?: unknown; text?: unknown }> }).content;
   const text = content[0]?.text;
+  const structured = (result as { structuredContent?: unknown }).structuredContent;
+  if (structured && typeof structured === 'object' && !Array.isArray(structured)) {
+    // A tool with a fixed answer form: its own short text (the part before the JSON) after the summary, and its
+    // structured data, redacted like any data. The handler's JSON text is not kept.
+    const short = typeof text === 'string' ? (text.split('\n\n')[0] ?? '') : '';
+    const line = short.trim() === '' ? summary : `${summary} ${redactText(short.trim(), redactor)}`;
+    return jsonResult(line, redactDeep(redactDeep(structured, redactor), redactor));
+  }
   if (typeof text === 'string') {
     let data: unknown;
     try {
