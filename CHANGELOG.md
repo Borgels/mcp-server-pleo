@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.1 (2026-11-30)
+
+### Changes
+
+- **Changed answer:** `month_end_status` counts entries already in an export
+  job (export status `QUEUED`, `EXPORTING` or `CREATED`) in a field of their
+  own, `onTheWay`, with their total. `exportable` now holds only entries not
+  yet in an export (`NOT_EXPORTED`, `NOT_CREATED`) with nothing in the way,
+  and entries on their way do not stand in the way of `readyForExport`. The
+  text says how many are on their way (#61).
+- **Changed answer:** a period with no entries is neither ready nor exported:
+  `readyForExport` and `exported` are `null` then (the schema allows it), and
+  the text says "No entries in …" instead of "Everything in … is exported (0
+  entries read)", so a wrong company or wrong dates do not read as a finished
+  month. `exportable` and `onTheWay` are 0 (#61).
+- When everything not yet exported is already on its way, the text says
+  "Nothing left to export …: N entries are on their way" instead of "Ready
+  for export: the 0 entries …".
+- The texts of the summaries and the search use the singular for one: "1
+  entry", "1 expense", "1 employee", "1 day".
+
 ## 0.8.0 (2026-11-30)
 
 ### Changes

@@ -563,6 +563,11 @@ export function compactEntry(entry: Row): z.infer<typeof entryOut> {
 
 // ---- Results ----------------------------------------------------------------------------------------------------
 
+/** "1 entry", "3 entries": a count with its noun in the singular or the plural. */
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 /** A short text for people, then the same data as JSON; the data again as structuredContent. */
 function structured(summary: string, data: Record<string, unknown>) {
   return {
@@ -826,7 +831,7 @@ async function summarise(client: PleoClient, input: Record<string, any>, dimensi
   };
   const amount = currency ? humanAmount(total, currency) : 'nothing';
   const summary =
-    `Spend ${periodText(current)}: ${amount} in ${entryIds.size} entries, in ${all.length} groups by ${dimensions.join(' and ')}.` +
+    `Spend ${periodText(current)}: ${amount} in ${plural(entryIds.size, 'entry', 'entries')}, in ${plural(all.length, 'group', 'groups')} by ${dimensions.join(' and ')}.` +
     (complete ? '' : ' Not complete: the period has more entries than this tool reads, so the totals are a floor.');
   return structured(summary, data);
 }
@@ -934,18 +939,27 @@ const CHECKS = [
 type Check = (typeof CHECKS)[number];
 /** What keeps an expense that is not yet exported from the export. not_exported is a state, not a hindrance. */
 const BLOCKERS = CHECKS.filter(check => check !== 'not_exported');
+/** Export statuses of an entry that is already in an export job, on its way to the accounting system. */
+const ON_THE_WAY: ReadonlySet<string> = new Set(['QUEUED', 'EXPORTING', 'CREATED']);
 
 const monthEndOutput = {
   period: periodOutSchema,
   readyForExport: z
     .boolean()
+    .nullable()
     .describe(
-      'True when every entry not yet exported can be exported: none of them misses an account, receipt or tag, waits for review, is rejected or failed in an export job; and complete is true. Also true when everything is exported',
+      'True when every entry not yet exported and not already on its way can be exported: none of them misses an account, receipt or tag, waits for review, is rejected or failed in an export job; and complete is true. Also true when everything is exported. null when the period has no entries',
     ),
-  exported: z.boolean().describe('True when every entry in the period is exported and complete is true'),
+  exported: z
+    .boolean()
+    .nullable()
+    .describe('True when every entry in the period is exported and complete is true. null when the period has no entries'),
   exportable: z
     .object({ count: z.number().int(), total: z.number().int() })
-    .describe('Entries not yet exported with nothing in the way: what can be exported now'),
+    .describe('Entries not yet in an export (NOT_EXPORTED, NOT_CREATED) with nothing in the way: what can be exported now'),
+  onTheWay: z
+    .object({ count: z.number().int(), total: z.number().int() })
+    .describe('Entries already in an export job (QUEUED, EXPORTING, CREATED): on their way to the accounting system, not exported yet'),
   currency: z.string().nullable(),
   checks: z.array(
     z.object({
@@ -1051,7 +1065,7 @@ export function registerPleoSummaries(server: McpServer, client: PleoClient): vo
       const hasNextPage = info.hasNextPage === true;
       const nextCursor = hasNextPage ? text(info.endCursor) : null;
       return structured(
-        `${entries.length} accounting entries.${hasNextPage ? ' More on the next page (give nextCursor as after).' : ''}`,
+        `${plural(entries.length, 'accounting entry', 'accounting entries')}.${hasNextPage ? ' More on the next page (give nextCursor as after).' : ''}`,
         { entries, hasNextPage, nextCursor },
       );
     },
@@ -1151,7 +1165,7 @@ export function registerPleoSummaries(server: McpServer, client: PleoClient): vo
       const summary =
         missing.length === 0
           ? `No expenses without a receipt ${periodText(span)}.`
-          : `${missing.length} expenses without a receipt ${periodText(span)}, ${currency ? humanAmount(total, currency) : ''}, from ${byEmployee.length} employees; the oldest is ${byEmployee[0]?.oldestDays ?? 0} days old.`;
+          : `${plural(missing.length, 'expense', 'expenses')} without a receipt ${periodText(span)}, ${currency ? humanAmount(total, currency) : ''}, from ${plural(byEmployee.length, 'employee', 'employees')}; the oldest is ${plural(byEmployee[0]?.oldestDays ?? 0, 'day', 'days')} old.`;
       return structured(summary + (complete ? '' : ' Not complete: the period has more entries than this tool reads.'), data);
     },
   );
@@ -1159,7 +1173,7 @@ export function registerPleoSummaries(server: McpServer, client: PleoClient): vo
   tool(
     'pleo_month_end_status',
     'Check Pleo Month-End Status',
-    'What stands between a period and the export to the accounting system: entries not exported, without an account, without a receipt, without a tag in required tag groups, waiting for review, rejected in review, and failed in an export job. Each check has a count, a total, up to ten example expenses (entry id, purchase time, merchant and amount: single expenses, so a tool for the bookkeeper), and the search_accounting_entries filter that lists them all where Pleo has one. Two states: readyForExport is true when every entry not yet exported can be exported (nothing missing, review done), with exportable saying how many can go now; exported is true when everything in the period is exported. Both need everything read. The period is by bookkeeping date (entries without one by purchase date) or by purchase date. Requires accounting-entries:read and export-jobs:read.',
+    'What stands between a period and the export to the accounting system: entries not exported, without an account, without a receipt, without a tag in required tag groups, waiting for review, rejected in review, and failed in an export job. Each check has a count, a total, up to ten example expenses (entry id, purchase time, merchant and amount: single expenses, so a tool for the bookkeeper), and the search_accounting_entries filter that lists them all where Pleo has one. Two states: readyForExport is true when every entry not yet exported can be exported (nothing missing, review done), with exportable saying how many can go now and onTheWay how many are already in an export job; exported is true when everything in the period is exported. Both need everything read. The period is by bookkeeping date (entries without one by purchase date) or by purchase date. Requires accounting-entries:read and export-jobs:read.',
     {
       companyId: uuid,
       from: dateOrTime,
@@ -1299,35 +1313,51 @@ export function registerPleoSummaries(server: McpServer, client: PleoClient): vo
           searchFilter: test.filter,
         };
       });
-      const waitingForExport = rows.filter(tests.not_exported.matches);
-      const free = waitingForExport.filter(row => !BLOCKERS.some(check => tests[check].applies && tests[check].matches(row)));
-      const exportable = {
-        count: free.length,
-        total: free.reduce((sum, row) => {
+      const inCurrency = (list: Row[]) => ({
+        count: list.length,
+        total: list.reduce((sum, row) => {
           const amount = billOf(row);
           return amount && amount.currency === currency ? sum + amount.minors : sum;
         }, 0),
-      };
-      const exported = complete && waitingForExport.length === 0;
-      const readyForExport = complete && free.length === waitingForExport.length;
+      });
+      const notYetExported = rows.filter(tests.not_exported.matches);
+      const onTheWayRows = notYetExported.filter(row => ON_THE_WAY.has(String(row.exportStatus)));
+      const waitingForExport = notYetExported.filter(row => !ON_THE_WAY.has(String(row.exportStatus)));
+      const free = waitingForExport.filter(row => !BLOCKERS.some(check => tests[check].applies && tests[check].matches(row)));
+      const exportable = inCurrency(free);
+      const onTheWay = inCurrency(onTheWayRows);
+      // A period with no entries is neither ready nor exported: perhaps a wrong company or wrong dates.
+      const empty = complete && rows.length === 0;
+      const exported = empty ? null : complete && notYetExported.length === 0;
+      const readyForExport = empty ? null : complete && free.length === waitingForExport.length;
       const open = checks
         .filter(check => check.check !== 'not_exported' && check.count > 0)
         .map(check => `${check.count} ${check.check.replace(/_/g, ' ')}`);
       const exportableText = currency ? `, ${humanAmount(exportable.total, currency)}` : '';
-      const summary = exported
-        ? `Everything in ${periodText(span)} is exported (${rows.length} entries read).` +
+      const onTheWayText =
+        onTheWay.count > 0 ? ` ${plural(onTheWay.count, 'more is', 'more are')} already on their way in an export job.` : '';
+      const summary = empty
+        ? `No entries in ${periodText(span)}: nothing to export. Check the company and the dates if you expected some.`
+        : exported
+        ? `Everything in ${periodText(span)} is exported (${plural(rows.length, 'entry', 'entries')} read).` +
           (open.length > 0 ? ` Still open: ${open.join(', ')}.` : '')
-        : readyForExport
-          ? `Ready for export: the ${free.length} entries in ${periodText(span)} not yet exported${exportableText}${exportableText ? ',' : ''} have nothing in the way.` +
+        : readyForExport && waitingForExport.length === 0
+          ? `Nothing left to export ${periodText(span)}: ${plural(onTheWay.count, 'entry is', 'entries are')} on their way in an export job.` +
             (open.length > 0 ? ` Already exported, still open: ${open.join(', ')}.` : '')
-          : `Not ready for export ${periodText(span)}: ${free.length} of ${waitingForExport.length} entries not yet exported can be exported${exportableText}` +
+        : readyForExport
+          ? `Ready for export: ${free.length === 1 ? 'the 1 entry' : `the ${free.length} entries`} in ${periodText(span)} not yet exported${exportableText}${exportableText ? ',' : ''} ${free.length === 1 ? 'has' : 'have'} nothing in the way.` +
+            onTheWayText +
+            (open.length > 0 ? ` Already exported, still open: ${open.join(', ')}.` : '')
+          : `Not ready for export ${periodText(span)}: ${free.length} of ${plural(waitingForExport.length, 'entry', 'entries')} not yet exported can be exported${exportableText}` +
             (open.length > 0 ? `; in the way: ${open.join(', ')}.` : '.') +
+            onTheWayText +
             (complete ? '' : ' Not complete: Pleo had more than this tool reads.');
       return structured(summary, {
         period: periodOut(span),
         readyForExport,
         exported,
         exportable,
+        onTheWay,
         currency,
         checks,
         entries: rows.length,
