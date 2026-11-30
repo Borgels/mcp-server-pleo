@@ -229,9 +229,9 @@ that call.
   `onTheWay` counts those already in an export job (`QUEUED`, `EXPORTING`,
   `CREATED`), which are neither exportable nor exported yet and do not stand
   in the way. `not_exported` is listed as a check, but it is a state, not
-  something in the way. A period with no entries says so in the text
-  (`entries` is 0), so a wrong company or wrong dates are not read as
-  everything being exported.
+  something in the way. In a period with no entries, `readyForExport` and
+  `exported` are `null` and the text says so, so a wrong company or wrong
+  dates are not read as everything being exported.
   By bookkeeping date (entries with none yet by purchase date) or by purchase
   date. Each example is a single expense: its id, purchase time, merchant and
   amount. It names no employee, but the id leads to one through the other
