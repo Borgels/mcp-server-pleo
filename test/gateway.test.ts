@@ -88,6 +88,11 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   get_export_job: { jobId: ID },
   list_export_job_items: { jobId: ID },
   get_export_job_item: { companyId: COMPANY, accountingEntryId: ID },
+  expense_summary: { companyId: COMPANY, from: '2026-10-01', to: '2026-10-31', groupBy: ['account'] },
+  expense_summary_by_employee: { companyId: COMPANY, from: '2026-10-01', to: '2026-10-31' },
+  expenses_missing_receipts: { companyId: COMPANY },
+  month_end_status: { companyId: COMPANY, from: '2026-10-01', to: '2026-10-31' },
+  review_queue: { companyId: COMPANY },
   create_vendor: { companyId: COMPANY, name: 'Leverandør ApS', defaultCurrency: 'DKK' },
   update_vendor: { vendorId: ID, name: 'Leverandør A/S' },
   archive_vendor: { vendorId: ID },
@@ -155,6 +160,11 @@ const RISKS: Array<[string, string]> = [
   ['get_export_job', 'read'],
   ['list_export_job_items', 'read'],
   ['get_export_job_item', 'read'],
+  ['expense_summary', 'read'],
+  ['expense_summary_by_employee', 'read'],
+  ['expenses_missing_receipts', 'read'],
+  ['month_end_status', 'read'],
+  ['review_queue', 'read'],
   ['create_vendor', 'write'],
   ['update_vendor', 'write'],
   ['archive_vendor', 'write'],
@@ -334,7 +344,10 @@ describe('Pleo gateway upstream requests', () => {
       const result = await gateway.callTool(entry.name, MINIMAL_INPUT[entry.name]);
       expect(result.isError, entry.name).toBeUndefined();
       const declared = entry.upstream.map(op => `${op.method} ${op.path}`);
-      expect(seen.length, entry.name).toBe(declared.length);
+      // A tool with a fixed answer form makes the requests its data needs (names only for what it found); every other
+      // tool makes each declared request once.
+      if (entry.outputSchema) expect(seen.length, entry.name).toBeGreaterThan(0);
+      else expect(seen.length, entry.name).toBe(declared.length);
       for (const request of seen) expect(declared, entry.name).toContain(request.replace(new RegExp(`${ID}|${COMPANY}`, 'g'), ':id'));
     }
   });

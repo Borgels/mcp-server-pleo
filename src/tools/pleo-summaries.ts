@@ -1,0 +1,1351 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod/v4';
+import { PleoHttpError } from '../errors.js';
+import { READ_TOOL_ANNOTATIONS } from '../pleo/capabilities.js';
+import type { PleoClient } from '../pleo/client.js';
+import { pathParam } from '../pleo/requests.js';
+import { runAuditedTool } from './pleo.js';
+
+/*
+ * Accounting entries with a fixed answer form, and the summarising tools built on them: what the bookkeeper, the
+ * owner and the reviewer ask for in their own work (spend per account, team or project, expenses without a receipt,
+ * what stands between a month and the export, what waits for review), answered in one call with names and totals.
+ *
+ * Read only. Nothing is kept between calls, neither in memory nor in a file: every answer is worked out from Pleo's
+ * answers to that call. A summary reads every page of the period up to a fixed ceiling and says honestly, with
+ * `complete`, whether it saw everything. Amounts are integers in minor units with their currency, summed in the
+ * company's currency (Pleo's totalBillValue) and never across currencies. A page Pleo throttles (HTTP 429) or answers
+ * as temporarily unavailable (HTTP 503) is asked again after Retry-After, a few times, before the call fails.
+ *
+ * `expense_summary` has no line per employee, so a host can give a role the totals without each person's purchases;
+ * the split per employee is its own tool, `expense_summary_by_employee`.
+ */
+
+// ---- Pleo's vocabulary ------------------------------------------------------------------------------------------
+
+const FAMILIES = [
+  'BALANCE_AMENDMENT',
+  'BILL_INVOICE',
+  'CARD_PURCHASE',
+  'CASHBACK',
+  'CREDIT_NOTE',
+  'MILEAGE',
+  'OUT_OF_POCKET',
+  'OVERDRAFT',
+  'PER_DIEM',
+  'PLEO_INVOICE',
+  'REIMBURSEMENT',
+  'WALLET',
+  'BILL_INVOICE_PAYMENT',
+] as const;
+const SUB_FAMILIES = [
+  'ATM',
+  'IN_STORE',
+  'ONLINE',
+  'PLEO_INVOICE',
+  'PLEO_INVOICE_REFUND',
+  'REIMBURSEMENT_TO_COMPANY',
+  'REIMBURSEMENT_TO_EMPLOYEE',
+  'REIMBURSEMENT_TO_EMPLOYEE_REFUND',
+  'LOAD',
+  'UNLOAD',
+  'WITHDRAWAL',
+  'FEE',
+  'INTEREST',
+  'BILL_INVOICE_PAYMENT_RETURNED',
+  'BILL_INVOICE_PAYMENT_RECEIVED',
+] as const;
+const STATUSES = ['DRAFT', 'PENDING', 'COMPLETED', 'COMPLETED_EXTERNALLY', 'CANCELLED', 'REJECTED', 'ERROR'] as const;
+const REVIEW_STATUSES = [
+  'NOT_OK',
+  'NOT_REQUIRED',
+  'NOT_SET',
+  'OK',
+  'WAITING_FOR_EXPENSE_OWNER',
+  'WAITING_FOR_REVIEWER',
+  'WAITING_FOR_COMPANY_REVIEWER',
+  'WAITING_FOR_TEAM_REVIEWER',
+  'WAITING_FOR_TAG_REVIEWER',
+] as const;
+const EXPORT_STATUSES = ['CREATED', 'EXPORTED', 'EXPORTING', 'NOT_CREATED', 'NOT_EXPORTED', 'QUEUED'] as const;
+const SORTING_KEYS = ['settledAt', 'performedAt', 'id', 'bookkeepingDate'] as const;
+const SORTING_ORDERS = ['ASC', 'ASC_NULLS_FIRST', 'ASC_NULLS_LAST', 'DESC', 'DESC_NULLS_FIRST', 'DESC_NULLS_LAST'] as const;
+
+/** Review states in which an expense waits for someone, and the rejected state: review_queue's default. */
+const QUEUE_STATUSES = [
+  'WAITING_FOR_REVIEWER',
+  'WAITING_FOR_COMPANY_REVIEWER',
+  'WAITING_FOR_TEAM_REVIEWER',
+  'WAITING_FOR_TAG_REVIEWER',
+  'WAITING_FOR_EXPENSE_OWNER',
+  'NOT_OK',
+] as const;
+/** Left out of every summary unless the caller asks for them by status. Deleted entries are never read. */
+const LEFT_OUT = new Set<string>(['CANCELLED', 'REJECTED']);
+const COUNTED_STATUSES = STATUSES.filter(status => !LEFT_OUT.has(status));
+/** Expenses that should carry a receipt: card purchases and out-of-pocket expenses. */
+const RECEIPT_FAMILIES = new Set<string>(['CARD_PURCHASE', 'OUT_OF_POCKET']);
+/** Expenses that are booked to an account and tagged; wallet movements, fees and the like are not. */
+const EXPENSE_FAMILIES = new Set<string>(['CARD_PURCHASE', 'OUT_OF_POCKET', 'MILEAGE', 'PER_DIEM', 'BILL_INVOICE', 'CREDIT_NOTE']);
+
+const FAMILY_NAMES: Record<string, string> = {
+  BALANCE_AMENDMENT: 'Balance amendment',
+  BILL_INVOICE: 'Invoice',
+  CARD_PURCHASE: 'Card purchase',
+  CASHBACK: 'Cashback',
+  CREDIT_NOTE: 'Credit note',
+  MILEAGE: 'Mileage',
+  OUT_OF_POCKET: 'Out-of-pocket expense',
+  OVERDRAFT: 'Overdraft',
+  PER_DIEM: 'Per diem',
+  PLEO_INVOICE: 'Pleo invoice',
+  REIMBURSEMENT: 'Reimbursement',
+  WALLET: 'Wallet',
+  BILL_INVOICE_PAYMENT: 'Invoice payment',
+};
+
+// ---- Limits -----------------------------------------------------------------------------------------------------
+
+/** Pleo's largest page for accounting entries (1 to 100). Also used for the lookups. */
+const PAGE = 100;
+/** The most pages of entries one period is read with: 5,000 entries. Beyond it `complete` is false. */
+const MAX_ENTRY_PAGES = 50;
+/** The most pages of names (employees, teams, tags) one call reads. */
+const MAX_LOOKUP_PAGES = 20;
+/** The most pages of failed export jobs, and of failed items per job, month_end_status reads. */
+const MAX_EXPORT_PAGES = 5;
+/** The most failed export jobs month_end_status looks into. */
+const MAX_EXPORT_JOBS = 25;
+/** The most entries listed per employee or group; the rest are counted in `moreEntries`. */
+const MAX_LISTED = 25;
+/** The most examples per month-end check. */
+const MAX_EXAMPLES = 10;
+/** Throttling: how often one request is asked again, and the longest wait between tries. */
+const MAX_RETRIES = 2;
+const MAX_WAIT_SECONDS = 10;
+
+const DAY_MS = 86_400_000;
+const ZERO_UUID = /^0{8}-0{4}-0{4}-0{4}-0{12}$/;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+// ---- Small helpers ----------------------------------------------------------------------------------------------
+
+type Row = Record<string, unknown>;
+
+function record(value: unknown): Row {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Row) : {};
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function given(fields: Row): Row {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+/** An id Pleo sent; its all-zero UUID ("not chosen") is no id. */
+function idOf(value: unknown): string | null {
+  const id = text(value);
+  return id === null || ZERO_UUID.test(id) ? null : id;
+}
+
+interface Money {
+  minors: number;
+  currency: string;
+}
+
+function money(value: unknown): Money | null {
+  const { minors, currency } = record(value);
+  if (typeof minors !== 'number' || !Number.isSafeInteger(minors)) return null;
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) return null;
+  return { minors, currency };
+}
+
+/** What an entry cost the company: Pleo's totalBillValue, or the transaction value when Pleo sent no bill value. */
+function billOf(entry: Row): Money | null {
+  return money(entry.totalBillValue) ?? money(entry.transactionValue);
+}
+
+/** An amount for people: "1,234.50 DKK", with the currency's own number of decimals. */
+export function humanAmount(minors: number, currency: string): string {
+  let digits = 2;
+  try {
+    digits = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    digits = 2;
+  }
+  const value = minors / 10 ** digits;
+  return `${value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${currency}`;
+}
+
+function ageDays(iso: string | null, now: number): number {
+  const at = iso === null ? Number.NaN : Date.parse(iso);
+  return Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / DAY_MS)) : 0;
+}
+
+/** The tag ids on an entry or a split item. */
+function tagsOf(item: Row): Array<{ tagGroupId: string | null; tagId: string | null }> {
+  const tags = Array.isArray(item.tags) ? item.tags : [];
+  return tags.map(tag => ({ tagGroupId: idOf(record(tag).tagGroupId), tagId: idOf(record(tag).tagId) }));
+}
+
+function receiptCount(entry: Row): number | null {
+  return Array.isArray(entry.receiptIds) ? entry.receiptIds.length : null;
+}
+
+function isDeleted(entry: Row): boolean {
+  return text(entry.deletedAt) !== null;
+}
+
+// ---- Reading from Pleo ------------------------------------------------------------------------------------------
+
+/** Asks again after Retry-After (at most MAX_WAIT_SECONDS) when Pleo throttles or is briefly unavailable. */
+async function patiently<T>(call: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await call();
+    } catch (error) {
+      if (!(error instanceof PleoHttpError) || (error.status !== 429 && error.status !== 503) || attempt >= MAX_RETRIES) {
+        throw error;
+      }
+      const seconds = error.retryAfter === undefined ? 1 : Math.min(Number(error.retryAfter), MAX_WAIT_SECONDS);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, seconds) * 1000));
+    }
+  }
+}
+
+interface Pages {
+  rows: Row[];
+  complete: boolean;
+}
+
+/** Every page of a cursor list, up to `maxPages`: `complete` is false when Pleo says there is more. */
+async function readPages(fetchPage: (after: string | undefined) => Promise<unknown>, maxPages: number, what: string): Promise<Pages> {
+  const rows: Row[] = [];
+  let after: string | undefined;
+  for (let page = 0; page < maxPages; page += 1) {
+    const answer = record(await patiently(() => fetchPage(after)));
+    if (!Array.isArray(answer.data)) throw new Error(`Pleo did not answer with a list of ${what}.`);
+    rows.push(...answer.data.filter((row): row is Row => !!row && typeof row === 'object' && !Array.isArray(row)));
+    const info = record(answer.pagination);
+    if (info.hasNextPage !== true) return { rows, complete: true };
+    const cursor = text(info.endCursor);
+    if (cursor === null) return { rows, complete: false };
+    after = cursor;
+  }
+  return { rows, complete: false };
+}
+
+/** Every accounting entry matching `filter`, deleted ones left out, each entry once. */
+async function readEntries(client: PleoClient, companyId: string, filter: Row): Promise<Pages> {
+  const pages = await readPages(
+    after =>
+      client.post('/v1/accounting-entries:search', { company_id: companyId, limit: PAGE, after }, { includeDeleted: false, ...filter }),
+    MAX_ENTRY_PAGES,
+    'accounting entries',
+  );
+  const seen = new Set<string>();
+  const rows = pages.rows.filter(row => {
+    const id = text(row.id);
+    if (id === null || seen.has(id) || isDeleted(row)) return false;
+    seen.add(id);
+    return true;
+  });
+  return { rows, complete: pages.complete };
+}
+
+/** The names of the employees of a company, deleted ones included (their old expenses still name them). */
+async function employeeNames(client: PleoClient, companyId: string): Promise<Map<string, { name: string; email: string | null }>> {
+  const { rows } = await readPages(
+    after => client.get('/v2/employees', { companyId, includeDeleted: true, limit: PAGE, after }),
+    MAX_LOOKUP_PAGES,
+    'employees',
+  );
+  const names = new Map<string, { name: string; email: string | null }>();
+  for (const row of rows) {
+    const id = text(row.id);
+    if (id === null) continue;
+    const name = [text(row.firstName), text(row.lastName)].filter(Boolean).join(' ');
+    const email = text(row.email);
+    // A deleted employee's address carries Pleo's prefix and is no address to write to.
+    names.set(id, { name: name || 'Unknown employee', email: row.isDeleted === true ? null : email });
+  }
+  return names;
+}
+
+async function teamNames(client: PleoClient, companyId: string): Promise<Map<string, string>> {
+  const { rows } = await readPages(after => client.get('/v1/teams', { companyId, limit: PAGE, after }), MAX_LOOKUP_PAGES, 'teams');
+  return new Map(rows.flatMap(row => (text(row.id) && text(row.name) ? [[row.id as string, row.name as string] as const] : [])));
+}
+
+async function tagNames(client: PleoClient, companyId: string, tagGroupId: string): Promise<Map<string, string>> {
+  const { rows } = await readPages(
+    after => client.post('/v0/tags:search', { company_id: companyId, limit: PAGE, after }, { tagGroupIds: [tagGroupId], includeArchived: true }),
+    MAX_LOOKUP_PAGES,
+    'tags',
+  );
+  const names = new Map<string, string>();
+  for (const row of rows) {
+    const id = text(row.id);
+    const name = text(row.name) ?? text(row.code);
+    if (id !== null && name !== null) names.set(id, name);
+  }
+  return names;
+}
+
+/** The names of the given accounts, "code name" when the account has a code. */
+async function accountNames(client: PleoClient, companyId: string, ids: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  for (let start = 0; start < ids.length; start += PAGE) {
+    const chunk = ids.slice(start, start + PAGE);
+    const { rows } = await readPages(
+      after =>
+        client.post('/v1/chart-of-accounts:search', { limit: PAGE, after }, {
+          companyId,
+          ids: chunk,
+          excludeIfAssignedToCategory: false,
+          excludeIfAssignedToContraAccount: false,
+        }),
+      2,
+      'accounts',
+    );
+    for (const row of rows) {
+      const id = text(row.id);
+      const name = text(row.name);
+      if (id === null || name === null) continue;
+      const code = text(row.code);
+      names.set(id, code ? `${code} ${name}` : name);
+    }
+  }
+  return names;
+}
+
+// ---- Periods ----------------------------------------------------------------------------------------------------
+
+type DateField = 'performedAt' | 'bookkeepingDate';
+
+interface Period {
+  from: string;
+  to: string;
+  dateField: DateField;
+  start: number;
+  end: number;
+}
+
+const dateOrTime = z
+  .string()
+  .trim()
+  .regex(
+    /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2}))?$/,
+    'a date (2026-11-01, read as UTC) or a date and time with offset',
+  );
+
+function instant(value: string, endOfDay: boolean): number {
+  if (DATE_ONLY.test(value)) return Date.parse(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`);
+  return Date.parse(value);
+}
+
+function period(from: string, to: string, dateField: DateField): Period {
+  const start = instant(from, false);
+  const end = instant(to, true);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error('The period is not a valid date range.');
+  if (end < start) throw new Error('The period ends before it starts: give a "to" on or after "from".');
+  return { from: new Date(start).toISOString(), to: new Date(end).toISOString(), dateField, start, end };
+}
+
+/** The period of the same length just before. */
+function previousOf(current: Period): Period {
+  const length = current.end - current.start + 1;
+  const end = current.start - 1;
+  const start = current.start - length;
+  return { from: new Date(start).toISOString(), to: new Date(end).toISOString(), dateField: current.dateField, start, end };
+}
+
+function periodFilter(span: Period): Row {
+  return span.dateField === 'bookkeepingDate'
+    ? { bookkeepingDateStart: span.from, bookkeepingDateEnd: span.to }
+    : { performedAtStart: span.from, performedAtEnd: span.to };
+}
+
+function periodOut(span: Period) {
+  return { from: span.from, to: span.to, dateField: span.dateField };
+}
+
+/** "2026-11-01 to 2026-11-30" for the short text. */
+function periodText(span: Period): string {
+  return `${span.from.slice(0, 10)} to ${span.to.slice(0, 10)}`;
+}
+
+// ---- Totals per currency ----------------------------------------------------------------------------------------
+
+class CurrencyTotals {
+  private readonly totals = new Map<string, { total: number; count: number }>();
+
+  add(amount: Money): void {
+    const current = this.totals.get(amount.currency) ?? { total: 0, count: 0 };
+    current.total += amount.minors;
+    current.count += 1;
+    this.totals.set(amount.currency, current);
+  }
+
+  /** The currency most entries are in: the company's own when amounts are bill values. */
+  primary(): string | null {
+    let best: string | null = null;
+    let bestCount = -1;
+    for (const [currency, { count }] of this.totals) {
+      if (count > bestCount) {
+        best = currency;
+        bestCount = count;
+      }
+    }
+    return best;
+  }
+
+  others(primary: string | null) {
+    return [...this.totals]
+      .filter(([currency]) => currency !== primary)
+      .map(([currency, { total, count }]) => ({ currency, total, count }))
+      .sort((a, b) => b.count - a.count || a.currency.localeCompare(b.currency));
+  }
+}
+
+// ---- The fixed form of one entry --------------------------------------------------------------------------------
+
+const moneyOut = z.object({ minors: z.number().int(), currency: z.string() });
+
+const entryOut = z.object({
+  id: z.string(),
+  family: z.string(),
+  subFamily: z.string().nullable(),
+  status: z.string(),
+  reviewStatus: z.string(),
+  exportStatus: z.string(),
+  performedAt: z.string(),
+  settledAt: z.string().nullable(),
+  bookkeepingDate: z.string().nullable(),
+  amount: moneyOut.nullable().describe("transactionValue: what was paid, in the payment's own currency"),
+  companyAmount: moneyOut.nullable().describe("totalBillValue: what it cost, in the company's currency"),
+  merchant: z.string().nullable(),
+  employeeId: z.string().nullable(),
+  teamId: z.string().nullable(),
+  accountId: z.string().nullable().describe('null when no account is chosen (Pleo sends an all-zero id)'),
+  taxCodeId: z.string().nullable(),
+  tagIds: z.array(z.string()),
+  receiptCount: z.number().int(),
+  hasNote: z.boolean(),
+});
+
+export function compactEntry(entry: Row): z.infer<typeof entryOut> {
+  const tagIds = new Set<string>();
+  for (const item of [entry, ...(Array.isArray(entry.splitItems) ? entry.splitItems.map(record) : [])]) {
+    for (const tag of tagsOf(item)) if (tag.tagId) tagIds.add(tag.tagId);
+  }
+  return {
+    id: text(entry.id) ?? '',
+    family: text(entry.family) ?? '',
+    subFamily: text(entry.subFamily),
+    status: text(entry.status) ?? '',
+    reviewStatus: text(entry.reviewStatus) ?? '',
+    exportStatus: text(entry.exportStatus) ?? '',
+    performedAt: text(entry.performedAt) ?? '',
+    settledAt: text(entry.settledAt),
+    bookkeepingDate: text(entry.bookkeepingDate),
+    amount: money(entry.transactionValue),
+    companyAmount: money(entry.totalBillValue),
+    merchant: text(record(entry.merchant).name),
+    employeeId: idOf(entry.employeeId),
+    teamId: idOf(entry.teamId),
+    accountId: idOf(entry.accountId),
+    taxCodeId: idOf(entry.taxCodeId),
+    tagIds: [...tagIds],
+    receiptCount: receiptCount(entry) ?? 0,
+    hasNote: text(entry.note) !== null,
+  };
+}
+
+// ---- Results ----------------------------------------------------------------------------------------------------
+
+/** A short text for people, then the same data as JSON; the data again as structuredContent. */
+function structured(summary: string, data: Record<string, unknown>) {
+  return {
+    content: [{ type: 'text' as const, text: `${summary}\n\n${JSON.stringify(data)}` }],
+    structuredContent: data,
+  };
+}
+
+const otherCurrenciesOut = z
+  .array(z.object({ currency: z.string(), total: z.number().int(), count: z.number().int() }))
+  .describe('Entries in another currency than `currency`: counted here, never added to the totals');
+const periodOutSchema = z.object({ from: z.string(), to: z.string(), dateField: z.string() });
+const completeOut = z
+  .boolean()
+  .describe('False when Pleo had more than this tool reads; the totals and counts are then a floor');
+
+// ---- search_accounting_entries ----------------------------------------------------------------------------------
+
+const uuid = z.string().trim().uuid();
+const uuids = z.array(uuid).max(100).optional();
+const isoTime = z.string().trim().datetime({ offset: true }).optional();
+
+const searchInput = {
+  companyId: uuid,
+  performedAtStart: isoTime,
+  performedAtEnd: isoTime,
+  bookkeepingDateStart: isoTime,
+  bookkeepingDateEnd: isoTime,
+  settledAtStart: isoTime,
+  settledAtEnd: isoTime,
+  settled: z.boolean().optional(),
+  employeeIds: uuids,
+  accountIds: uuids,
+  teamIds: uuids,
+  tagIds: uuids.describe('Entries with any of these tags (Pleo: tagRowIds)'),
+  tagGroupIdsUnset: uuids.describe('Entries that have no tag yet in these tag groups'),
+  taxCodeIds: uuids,
+  transactionValueCurrencies: z.array(z.string().trim().regex(/^[A-Z]{3}$/, 'a three-letter currency code')).max(100).optional(),
+  families: z.array(z.enum(FAMILIES)).max(FAMILIES.length).optional(),
+  subFamilies: z.array(z.enum(SUB_FAMILIES)).max(SUB_FAMILIES.length).optional(),
+  status: z.array(z.enum(STATUSES)).max(STATUSES.length).optional(),
+  reviewStatus: z.array(z.enum(REVIEW_STATUSES)).max(REVIEW_STATUSES.length).optional(),
+  exportStatus: z.array(z.enum(EXPORT_STATUSES)).max(EXPORT_STATUSES.length).optional(),
+  hasAccount: z.boolean().optional(),
+  hasNote: z.boolean().optional(),
+  hasBookkeepingDate: z.boolean().optional(),
+  includeDeleted: z.boolean().default(false),
+  sortingKeys: z.array(z.enum(SORTING_KEYS)).max(4).optional(),
+  sortingOrder: z.array(z.enum(SORTING_ORDERS)).max(4).optional().describe('One order per sorting key'),
+  before: z.string().trim().min(1).optional(),
+  after: z.string().trim().min(1).optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+};
+
+const searchOutput = {
+  entries: z.array(entryOut),
+  hasNextPage: z.boolean(),
+  nextCursor: z.string().nullable().describe('Give it as `after` for the next page'),
+};
+
+// ---- expense_summary --------------------------------------------------------------------------------------------
+
+const PUBLIC_DIMENSIONS = ['account', 'team', 'tag', 'merchant', 'family', 'month'] as const;
+type Dimension = (typeof PUBLIC_DIMENSIONS)[number] | 'employee';
+
+const summaryFilters = {
+  companyId: uuid,
+  from: dateOrTime,
+  to: dateOrTime,
+  dateField: z.enum(['performedAt', 'bookkeepingDate']).default('performedAt'),
+  tagGroupId: uuid.optional().describe('The tag group to group by (for example projects); required with tag'),
+  families: z.array(z.enum(FAMILIES)).max(FAMILIES.length).optional(),
+  teamIds: uuids,
+  tagIds: uuids,
+  accountIds: uuids,
+  status: z
+    .array(z.enum(STATUSES))
+    .max(STATUSES.length)
+    .optional()
+    .describe('Default: every status but CANCELLED and REJECTED'),
+  reviewStatus: z.array(z.enum(REVIEW_STATUSES)).max(REVIEW_STATUSES.length).optional(),
+  compareWithPrevious: z.boolean().default(false).describe('Also the period of the same length just before'),
+  top: z.number().int().min(1).max(200).default(50).describe('The most groups listed; the rest are summed in `rest`'),
+};
+
+const subgroupOut = z.object({ key: z.string().nullable(), name: z.string(), total: z.number().int(), count: z.number().int() });
+const groupOut = z.object({
+  key: z.string(),
+  name: z.string(),
+  total: z.number().int(),
+  count: z.number().int(),
+  previousTotal: z.number().int().nullable(),
+  subgroups: z.array(subgroupOut).optional(),
+});
+
+const summaryOutput = {
+  period: periodOutSchema,
+  previousPeriod: periodOutSchema.nullable(),
+  groupBy: z.array(z.string()),
+  currency: z.string().nullable().describe("The company's currency (totalBillValue); null when nothing was found"),
+  total: z.number().int().describe('Minor units'),
+  count: z.number().int(),
+  previousTotal: z.number().int().nullable(),
+  groups: z.array(groupOut),
+  unassigned: z
+    .object({ total: z.number().int(), count: z.number().int(), previousTotal: z.number().int().nullable() })
+    .describe('Entries with no value in the first grouping (no account, team or tag)'),
+  rest: z.object({ groups: z.number().int(), total: z.number().int(), count: z.number().int() }).nullable(),
+  otherCurrencies: otherCurrenciesOut,
+  complete: completeOut,
+};
+
+interface Part {
+  entryId: string;
+  amount: Money;
+  accountId: string | null;
+  tags: Array<{ tagGroupId: string | null; tagId: string | null }>;
+  entry: Row;
+}
+
+/** An entry split across accounts or tags gives one part per split item; any other entry is one part. */
+function partsOf(entry: Row): Part[] {
+  const id = text(entry.id) ?? '';
+  const splits = Array.isArray(entry.splitItems) ? entry.splitItems.map(record) : [];
+  const splitAmounts = splits.map(item => money(item.totalBillValue) ?? money(item.transactionValue));
+  if (splits.length > 0 && splitAmounts.every(amount => amount !== null)) {
+    return splits.map((item, index) => ({
+      entryId: id,
+      amount: splitAmounts[index] as Money,
+      accountId: idOf(item.accountId),
+      tags: tagsOf(item).length > 0 ? tagsOf(item) : tagsOf(entry),
+      entry,
+    }));
+  }
+  const amount = billOf(entry);
+  return amount === null ? [] : [{ entryId: id, amount, accountId: idOf(entry.accountId), tags: tagsOf(entry), entry }];
+}
+
+function keyOf(part: Part, dimension: Dimension, dateField: DateField, tagGroupId: string | undefined): string | null {
+  const entry = part.entry;
+  switch (dimension) {
+    case 'account':
+      return part.accountId;
+    case 'team':
+      return idOf(entry.teamId);
+    case 'employee':
+      return idOf(entry.employeeId);
+    case 'tag':
+      return part.tags.find(tag => tag.tagGroupId === tagGroupId)?.tagId ?? null;
+    case 'merchant': {
+      const name = text(record(entry.merchant).name);
+      return name === null ? null : name.trim().toLowerCase();
+    }
+    case 'family':
+      return text(entry.family);
+    case 'month': {
+      const date = text(entry[dateField]) ?? text(entry.performedAt);
+      return date === null ? null : date.slice(0, 7);
+    }
+  }
+}
+
+interface Bucket {
+  total: number;
+  entries: Set<string>;
+  sub: Map<string | null, { total: number; entries: Set<string> }>;
+}
+
+async function summarise(client: PleoClient, input: Record<string, any>, dimensions: Dimension[]) {
+  if (new Set(dimensions).size !== dimensions.length) throw new Error('Group by two different things, not the same one twice.');
+  if (dimensions.includes('tag') && !input.tagGroupId) throw new Error('Give tagGroupId to group by tag (list_tag_groups lists them).');
+  const current = period(input.from, input.to, input.dateField);
+  const previous = input.compareWithPrevious ? previousOf(current) : null;
+  const statusGiven = Array.isArray(input.status) && input.status.length > 0;
+  const filter = given({
+    families: input.families,
+    teamIds: input.teamIds,
+    tagRowIds: input.tagIds,
+    accountIds: input.accountIds,
+    status: statusGiven ? input.status : COUNTED_STATUSES,
+    reviewStatus: input.reviewStatus,
+  });
+  const keep = (row: Row) => statusGiven || !LEFT_OUT.has(String(row.status));
+
+  const now = await readEntries(client, input.companyId, { ...filter, ...periodFilter(current) });
+  const before = previous ? await readEntries(client, input.companyId, { ...filter, ...periodFilter(previous) }) : null;
+  const parts = now.rows.filter(keep).flatMap(partsOf);
+  const previousParts = before ? before.rows.filter(keep).flatMap(partsOf) : [];
+
+  const currencies = new CurrencyTotals();
+  for (const part of parts) currencies.add(part.amount);
+  const currency = currencies.primary();
+  const counted = parts.filter(part => part.amount.currency === currency);
+  // Other currencies are counted per entry, not per split item.
+  const others = new CurrencyTotals();
+  const seenOther = new Set<string>();
+  for (const part of parts) {
+    if (part.amount.currency === currency || seenOther.has(part.entryId)) continue;
+    seenOther.add(part.entryId);
+    const amount = billOf(part.entry);
+    if (amount) others.add(amount);
+  }
+
+  const [first, second] = dimensions as [Dimension, Dimension | undefined];
+  const buckets = new Map<string | null, Bucket>();
+  for (const part of counted) {
+    const key = keyOf(part, first, current.dateField, input.tagGroupId);
+    const bucket = buckets.get(key) ?? { total: 0, entries: new Set<string>(), sub: new Map() };
+    bucket.total += part.amount.minors;
+    bucket.entries.add(part.entryId);
+    if (second) {
+      const subKey = keyOf(part, second, current.dateField, input.tagGroupId);
+      const sub = bucket.sub.get(subKey) ?? { total: 0, entries: new Set<string>() };
+      sub.total += part.amount.minors;
+      sub.entries.add(part.entryId);
+      bucket.sub.set(subKey, sub);
+    }
+    buckets.set(key, bucket);
+  }
+  const previousTotals = new Map<string | null, number>();
+  let previousTotal = 0;
+  for (const part of previousParts) {
+    if (part.amount.currency !== currency) continue;
+    const key = keyOf(part, first, current.dateField, input.tagGroupId);
+    previousTotals.set(key, (previousTotals.get(key) ?? 0) + part.amount.minors);
+    previousTotal += part.amount.minors;
+  }
+  for (const key of previousTotals.keys()) {
+    if (!buckets.has(key)) buckets.set(key, { total: 0, entries: new Set(), sub: new Map() });
+  }
+
+  // Names, only for what is grouped by.
+  const names = await namesFor(client, input.companyId, dimensions, input.tagGroupId, [...counted, ...previousParts]);
+  const nameOf = (dimension: Dimension, key: string | null) => (key === null ? 'Not set' : names(dimension, key));
+
+  const unassignedBucket = buckets.get(null);
+  const all = [...buckets.entries()]
+    .filter((entry): entry is [string, Bucket] => entry[0] !== null)
+    .map(([key, bucket]) => ({
+      key,
+      name: nameOf(first, key),
+      total: bucket.total,
+      count: bucket.entries.size,
+      previousTotal: previous ? previousTotals.get(key) ?? 0 : null,
+      ...(second
+        ? {
+            subgroups: [...bucket.sub.entries()]
+              .map(([subKey, sub]) => ({ key: subKey, name: nameOf(second, subKey), total: sub.total, count: sub.entries.size }))
+              .sort((a, b) => (second === 'month' ? String(a.key).localeCompare(String(b.key)) : b.total - a.total)),
+          }
+        : {}),
+    }))
+    .sort((a, b) => (first === 'month' ? a.key.localeCompare(b.key) : b.total - a.total || a.name.localeCompare(b.name)));
+  const shown = all.slice(0, input.top);
+  const hidden = all.slice(input.top);
+
+  const entryIds = new Set(counted.map(part => part.entryId));
+  const total = counted.reduce((sum, part) => sum + part.amount.minors, 0);
+  const complete = now.complete && (before?.complete ?? true);
+  const data = {
+    period: periodOut(current),
+    previousPeriod: previous ? periodOut(previous) : null,
+    groupBy: dimensions,
+    currency,
+    total,
+    count: entryIds.size,
+    previousTotal: previous ? previousTotal : null,
+    groups: shown,
+    unassigned: {
+      total: unassignedBucket?.total ?? 0,
+      count: unassignedBucket?.entries.size ?? 0,
+      previousTotal: previous ? previousTotals.get(null) ?? 0 : null,
+    },
+    rest:
+      hidden.length > 0
+        ? { groups: hidden.length, total: hidden.reduce((sum, g) => sum + g.total, 0), count: hidden.reduce((sum, g) => sum + g.count, 0) }
+        : null,
+    otherCurrencies: others.others(currency),
+    complete,
+  };
+  const amount = currency ? humanAmount(total, currency) : 'nothing';
+  const compared =
+    previous && currency ? ` The period before (${periodText(previous)}): ${humanAmount(previousTotal, currency)}.` : '';
+  const summary =
+    `Spend ${periodText(current)}: ${amount} in ${entryIds.size} entries, in ${all.length} groups by ${dimensions.join(' and ')}.` +
+    compared +
+    (complete ? '' : ' Not complete: the period has more entries than this tool reads, so the totals are a floor.');
+  return structured(summary, data);
+}
+
+/** A name per key, looked up in Pleo only for the dimensions used. */
+async function namesFor(
+  client: PleoClient,
+  companyId: string,
+  dimensions: Dimension[],
+  tagGroupId: string | undefined,
+  parts: Part[],
+): Promise<(dimension: Dimension, key: string) => string> {
+  const merchants = new Map<string, string>();
+  for (const part of parts) {
+    const name = text(record(part.entry.merchant).name);
+    if (name !== null && !merchants.has(name.trim().toLowerCase())) merchants.set(name.trim().toLowerCase(), name.trim());
+  }
+  const accountIds = [...new Set(parts.map(part => part.accountId).filter((id): id is string => id !== null && UUID.test(id)))];
+  const accounts = dimensions.includes('account') ? await accountNames(client, companyId, accountIds) : new Map<string, string>();
+  const teams = dimensions.includes('team') ? await teamNames(client, companyId) : new Map<string, string>();
+  const tags = dimensions.includes('tag') && tagGroupId ? await tagNames(client, companyId, tagGroupId) : new Map<string, string>();
+  const employees = dimensions.includes('employee') ? await employeeNames(client, companyId) : new Map();
+  return (dimension, key) => {
+    switch (dimension) {
+      case 'account':
+        return accounts.get(key) ?? 'Unknown account';
+      case 'team':
+        return teams.get(key) ?? 'Unknown team';
+      case 'tag':
+        return tags.get(key) ?? 'Unknown tag';
+      case 'employee':
+        return employees.get(key)?.name ?? 'Unknown employee';
+      case 'merchant':
+        return merchants.get(key) ?? key;
+      case 'family':
+        return FAMILY_NAMES[key] ?? key;
+      case 'month':
+        return key;
+    }
+  };
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ---- expenses_missing_receipts ----------------------------------------------------------------------------------
+
+const listedEntryOut = z.object({
+  accountingEntryId: z.string(),
+  performedAt: z.string(),
+  merchant: z.string().nullable(),
+  amount: z.number().int(),
+  currency: z.string(),
+  ageDays: z.number().int(),
+});
+
+const missingOutput = {
+  period: periodOutSchema,
+  count: z.number().int(),
+  total: z.number().int(),
+  currency: z.string().nullable(),
+  byEmployee: z.array(
+    z.object({
+      employeeId: z.string().nullable(),
+      name: z.string(),
+      email: z.string().nullable(),
+      count: z.number().int(),
+      total: z.number().int(),
+      oldestDays: z.number().int(),
+      entries: z.array(listedEntryOut).describe('Oldest first'),
+      moreEntries: z.number().int().describe('Entries not listed here'),
+    }),
+  ),
+  otherCurrencies: otherCurrenciesOut,
+  complete: completeOut,
+};
+
+function listed(entry: Row, now: number) {
+  const amount = billOf(entry);
+  const performedAt = text(entry.performedAt) ?? '';
+  return {
+    accountingEntryId: text(entry.id) ?? '',
+    performedAt,
+    merchant: text(record(entry.merchant).name),
+    amount: amount?.minors ?? 0,
+    currency: amount?.currency ?? '',
+    ageDays: ageDays(performedAt, now),
+  };
+}
+
+function oldestFirst(a: { performedAt: string }, b: { performedAt: string }): number {
+  return a.performedAt.localeCompare(b.performedAt);
+}
+
+// ---- month_end_status -------------------------------------------------------------------------------------------
+
+const CHECKS = [
+  'not_exported',
+  'missing_account',
+  'missing_receipt',
+  'missing_tag',
+  'waiting_for_review',
+  'rejected',
+  'export_failed',
+] as const;
+type Check = (typeof CHECKS)[number];
+
+const monthEndOutput = {
+  period: periodOutSchema,
+  ready: z.boolean().describe('True only when every check found nothing and complete is true'),
+  currency: z.string().nullable(),
+  checks: z.array(
+    z.object({
+      check: z.enum(CHECKS),
+      checked: z.boolean().describe('False for missing_tag when no requiredTagGroupIds were given'),
+      count: z.number().int(),
+      total: z.number().int(),
+      currency: z.string().nullable(),
+      examples: z
+        .array(
+          z.object({
+            accountingEntryId: z.string(),
+            performedAt: z.string(),
+            merchant: z.string().nullable(),
+            amount: z.number().int(),
+            currency: z.string(),
+          }),
+        )
+        .max(MAX_EXAMPLES),
+      searchFilter: z
+        .record(z.string(), z.unknown())
+        .nullable()
+        .describe('The search_accounting_entries filter that lists them all, where Pleo has one'),
+    }),
+  ),
+  entries: z.number().int().describe('Entries read in the period'),
+  complete: completeOut,
+};
+
+// ---- review_queue -----------------------------------------------------------------------------------------------
+
+const queueOutput = {
+  count: z.number().int(),
+  total: z.number().int(),
+  currency: z.string().nullable(),
+  groups: z.array(
+    z.object({
+      reviewStatus: z.string(),
+      teamId: z.string().nullable(),
+      team: z.string().nullable(),
+      count: z.number().int(),
+      total: z.number().int(),
+      currency: z.string().nullable(),
+      oldestDays: z.number().int(),
+      entries: z.array(
+        z.object({
+          accountingEntryId: z.string(),
+          employee: z.string().nullable(),
+          merchant: z.string().nullable(),
+          amount: z.number().int(),
+          currency: z.string(),
+          performedAt: z.string(),
+          ageDays: z.number().int(),
+        }),
+      ),
+      moreEntries: z.number().int(),
+    }),
+  ),
+  otherCurrencies: otherCurrenciesOut,
+  complete: completeOut,
+};
+
+// ---- Registration -----------------------------------------------------------------------------------------------
+
+export function registerPleoSummaries(server: McpServer, client: PleoClient): void {
+  const tool = (
+    name: string,
+    title: string,
+    description: string,
+    inputSchema: z.ZodRawShape,
+    outputSchema: z.ZodRawShape,
+    call: (input: Record<string, any>) => Promise<ReturnType<typeof structured>>,
+  ) =>
+    server.registerTool(
+      name,
+      { title, description, inputSchema, outputSchema, annotations: READ_TOOL_ANNOTATIONS },
+      async (input: Record<string, unknown>) => runAuditedTool(name, input, async () => call(input)),
+    );
+
+  tool(
+    'pleo_search_accounting_entries',
+    'Search Pleo Accounting Entries',
+    "Search expenses and other accounting entries of one company with all of Pleo's filters: dates (performed, booked, settled), employee, account, team, tag, tag group without a tag, VAT code, payment currency, family and sub-family, status, review status, export status, and whether an account, note or bookkeeping date is set. One page of at most 100 entries in a fixed, compact form; amounts in minor units. Requires accounting-entries:read.",
+    searchInput,
+    searchOutput,
+    async input => {
+      if (input.before && input.after) throw new Error('Give before or after, not both.');
+      const keys: string[] = input.sortingKeys ?? [];
+      const orders: string[] = input.sortingOrder ?? [];
+      if (orders.length > 0 && orders.length !== keys.length) throw new Error('Give one sortingOrder per sortingKeys entry.');
+      const answer = record(
+        await patiently(() =>
+          client.post(
+            '/v1/accounting-entries:search',
+            {
+              company_id: input.companyId,
+              before: input.before,
+              after: input.after,
+              limit: input.limit,
+              sorting_keys: keys.length > 0 ? keys : undefined,
+              sorting_order: orders.length > 0 ? orders : undefined,
+            },
+            given({
+              performedAtStart: input.performedAtStart,
+              performedAtEnd: input.performedAtEnd,
+              bookkeepingDateStart: input.bookkeepingDateStart,
+              bookkeepingDateEnd: input.bookkeepingDateEnd,
+              settledAtStart: input.settledAtStart,
+              settledAtEnd: input.settledAtEnd,
+              settled: input.settled,
+              employeeIds: input.employeeIds,
+              accountIds: input.accountIds,
+              teamIds: input.teamIds,
+              tagRowIds: input.tagIds,
+              tagGroupIdsUnset: input.tagGroupIdsUnset,
+              taxCodeIds: input.taxCodeIds,
+              transactionValueCurrencies: input.transactionValueCurrencies,
+              families: input.families,
+              subFamilies: input.subFamilies,
+              status: input.status,
+              reviewStatus: input.reviewStatus,
+              exportStatus: input.exportStatus,
+              hasAccount: input.hasAccount,
+              hasNote: input.hasNote,
+              hasBookkeepingDate: input.hasBookkeepingDate,
+              includeDeleted: input.includeDeleted,
+            }),
+          ),
+        ),
+      );
+      if (!Array.isArray(answer.data)) throw new Error('Pleo did not answer with a list of accounting entries.');
+      const entries = answer.data.map(row => compactEntry(record(row)));
+      const info = record(answer.pagination);
+      const hasNextPage = info.hasNextPage === true;
+      const nextCursor = hasNextPage ? text(info.endCursor) : null;
+      return structured(
+        `${entries.length} accounting entries.${hasNextPage ? ' More on the next page (give nextCursor as after).' : ''}`,
+        { entries, hasNextPage, nextCursor },
+      );
+    },
+  );
+
+  tool(
+    'pleo_expense_summary',
+    'Summarise Pleo Spend',
+    'Spend of one company in a period, grouped by one or two of account, team, tag (with tagGroupId), merchant, family or month, with names, totals and counts, and optionally the period of the same length just before. Has no line per employee (expense_summary_by_employee has). Every page of the period is read; complete says whether all were. Amounts in minor units of the company currency; cancelled, rejected and deleted entries are left out unless asked for by status. Requires accounting-entries:read, and accounts:read, team:read or tag-groups:read for the names.',
+    { ...summaryFilters, groupBy: z.array(z.enum(PUBLIC_DIMENSIONS)).min(1).max(2) },
+    summaryOutput,
+    input => summarise(client, input, input.groupBy),
+  );
+
+  tool(
+    'pleo_expense_summary_by_employee',
+    'Summarise Pleo Spend By Employee',
+    "Spend of one company in a period per employee, with each employee's name and total, optionally split further by account, team, tag, merchant, family or month (thenBy), for example mileage and per diems per employee. Shows what each person spent. Same filters and answer as expense_summary. Requires accounting-entries:read and employees:read.",
+    { ...summaryFilters, thenBy: z.enum(PUBLIC_DIMENSIONS).optional() },
+    summaryOutput,
+    input => summarise(client, input, input.thenBy ? ['employee', input.thenBy] : ['employee']),
+  );
+
+  tool(
+    'pleo_expenses_missing_receipts',
+    'List Pleo Expenses Missing Receipts',
+    'Expenses without a receipt, per employee with name and email, oldest first: who to remind and how old their missing receipts are. Card purchases and out-of-pocket expenses by default; cancelled, rejected and deleted entries are left out. The period is by purchase date and defaults to the last 90 days. Requires accounting-entries:read and employees:read.',
+    {
+      companyId: uuid,
+      from: dateOrTime.optional().describe('Default: 90 days ago'),
+      to: dateOrTime.optional().describe('Default: today'),
+      families: z.array(z.enum(FAMILIES)).min(1).max(FAMILIES.length).optional().describe('Default: CARD_PURCHASE and OUT_OF_POCKET'),
+      teamIds: uuids,
+      olderThanDays: z.number().int().min(0).max(3650).optional().describe('Only expenses at least this many days old'),
+    },
+    missingOutput,
+    async input => {
+      const nowMs = Date.now();
+      const span = period(
+        input.from ?? new Date(nowMs - 90 * DAY_MS).toISOString().slice(0, 10),
+        input.to ?? new Date(nowMs).toISOString().slice(0, 10),
+        'performedAt',
+      );
+      const { rows, complete } = await readEntries(client, input.companyId, {
+        ...periodFilter(span),
+        families: input.families ?? [...RECEIPT_FAMILIES],
+        teamIds: input.teamIds,
+        status: COUNTED_STATUSES,
+      });
+      const missing = rows.filter(
+        row =>
+          !LEFT_OUT.has(String(row.status)) &&
+          receiptCount(row) === 0 &&
+          ageDays(text(row.performedAt), nowMs) >= (input.olderThanDays ?? 0),
+      );
+      const currencies = new CurrencyTotals();
+      for (const row of missing) {
+        const amount = billOf(row);
+        if (amount) currencies.add(amount);
+      }
+      const currency = currencies.primary();
+      const byId = new Map<string | null, Row[]>();
+      for (const row of missing) {
+        const key = idOf(row.employeeId);
+        byId.set(key, [...(byId.get(key) ?? []), row]);
+      }
+      const people = byId.size > 0 && [...byId.keys()].some(k => k !== null) ? await employeeNames(client, input.companyId) : new Map();
+      const byEmployee = [...byId.entries()]
+        .map(([employeeId, list]) => {
+          const items = list.map(row => listed(row, nowMs)).sort(oldestFirst);
+          const person = employeeId === null ? undefined : people.get(employeeId);
+          return {
+            employeeId,
+            name: employeeId === null ? 'No employee' : person?.name ?? 'Unknown employee',
+            email: person?.email ?? null,
+            count: items.length,
+            total: items.filter(i => i.currency === currency).reduce((sum, i) => sum + i.amount, 0),
+            oldestDays: items.reduce((max, i) => Math.max(max, i.ageDays), 0),
+            entries: items.slice(0, MAX_LISTED),
+            moreEntries: Math.max(0, items.length - MAX_LISTED),
+          };
+        })
+        .sort((a, b) => b.oldestDays - a.oldestDays || b.count - a.count);
+      const total = missing.reduce((sum, row) => {
+        const amount = billOf(row);
+        return amount && amount.currency === currency ? sum + amount.minors : sum;
+      }, 0);
+      const data = {
+        period: periodOut(span),
+        count: missing.length,
+        total,
+        currency,
+        byEmployee,
+        otherCurrencies: currencies.others(currency),
+        complete,
+      };
+      const summary =
+        missing.length === 0
+          ? `No expenses without a receipt ${periodText(span)}.`
+          : `${missing.length} expenses without a receipt ${periodText(span)}, ${currency ? humanAmount(total, currency) : ''}, from ${byEmployee.length} employees; the oldest is ${byEmployee[0]?.oldestDays ?? 0} days old.`;
+      return structured(summary + (complete ? '' : ' Not complete: the period has more entries than this tool reads.'), data);
+    },
+  );
+
+  tool(
+    'pleo_month_end_status',
+    'Check Pleo Month-End Status',
+    'What stands between a period and the export to the accounting system: entries not exported, without an account, without a receipt, without a tag in required tag groups, waiting for review, rejected in review, and failed in an export job. Each check has a count, a total and up to ten examples without names, and the search_accounting_entries filter that lists them all where Pleo has one. ready is true only when every check is zero and everything was read. The period is by bookkeeping date (entries without one by purchase date) or by purchase date. Requires accounting-entries:read and export-jobs:read.',
+    {
+      companyId: uuid,
+      from: dateOrTime,
+      to: dateOrTime,
+      dateField: z.enum(['bookkeepingDate', 'performedAt']).default('bookkeepingDate'),
+      requiredTagGroupIds: z.array(uuid).max(20).optional().describe('Tag groups every expense should have a tag in'),
+    },
+    monthEndOutput,
+    async input => {
+      const span = period(input.from, input.to, input.dateField);
+      const first = await readEntries(client, input.companyId, periodFilter(span));
+      let rows = first.rows;
+      let complete = first.complete;
+      if (span.dateField === 'bookkeepingDate') {
+        // Entries with no bookkeeping date yet are found by their purchase date.
+        const unbooked = await readEntries(client, input.companyId, {
+          hasBookkeepingDate: false,
+          performedAtStart: span.from,
+          performedAtEnd: span.to,
+        });
+        const ids = new Set(rows.map(row => row.id));
+        rows = [...rows, ...unbooked.rows.filter(row => !ids.has(row.id))];
+        complete = complete && unbooked.complete;
+      }
+      rows = rows.filter(row => !LEFT_OUT.has(String(row.status)));
+
+      // Failed export items: from failed or partly failed jobs created in or after the period.
+      const jobs = await readPages(
+        after =>
+          client.get('/v3/export-jobs', {
+            company_id: input.companyId,
+            statuses: ['failed', 'completed_with_errors'],
+            limit: PAGE,
+            after,
+          }),
+        MAX_EXPORT_PAGES,
+        'export jobs',
+      );
+      complete = complete && jobs.complete;
+      const recent = jobs.rows.filter(job => {
+        const created = Date.parse(String(job.createdAt));
+        return UUID.test(String(job.id)) && (!Number.isFinite(created) || created >= span.start);
+      });
+      if (recent.length > MAX_EXPORT_JOBS) complete = false;
+      const failed = new Set<string>();
+      for (const job of recent.slice(0, MAX_EXPORT_JOBS)) {
+        const items = await readPages(
+          after => client.get(`/v3/export-jobs/${pathParam(String(job.id))}/items`, { status: 'failed', limit: PAGE, after }),
+          MAX_EXPORT_PAGES,
+          'export job items',
+        );
+        complete = complete && items.complete;
+        for (const item of items.rows) {
+          const id = text(item.accountingEntryId);
+          if (id) failed.add(id);
+        }
+      }
+
+      const required: string[] = input.requiredTagGroupIds ?? [];
+      const hasTagIn = (row: Row, group: string) =>
+        [row, ...(Array.isArray(row.splitItems) ? row.splitItems.map(record) : [])].some(item =>
+          tagsOf(item).some(tag => tag.tagGroupId === group && tag.tagId !== null),
+        );
+      const waiting = REVIEW_STATUSES.filter(status => status.startsWith('WAITING_FOR_'));
+      const notExported = EXPORT_STATUSES.filter(status => status !== 'EXPORTED');
+      const tests: Record<Check, { applies: boolean; matches: (row: Row) => boolean; filter: Row | null }> = {
+        not_exported: { applies: true, matches: row => row.exportStatus !== 'EXPORTED', filter: { exportStatus: notExported } },
+        missing_account: {
+          applies: true,
+          matches: row => {
+            if (!EXPENSE_FAMILIES.has(String(row.family))) return false;
+            const splits = Array.isArray(row.splitItems) ? row.splitItems.map(record) : [];
+            return splits.length > 0 ? splits.some(item => idOf(item.accountId) === null) : idOf(row.accountId) === null;
+          },
+          filter: null,
+        },
+        missing_receipt: {
+          applies: true,
+          matches: row => RECEIPT_FAMILIES.has(String(row.family)) && receiptCount(row) === 0,
+          filter: null,
+        },
+        missing_tag: {
+          applies: required.length > 0,
+          matches: row => EXPENSE_FAMILIES.has(String(row.family)) && required.some(group => !hasTagIn(row, group)),
+          filter: required.length > 0 ? { tagGroupIdsUnset: required } : null,
+        },
+        waiting_for_review: {
+          applies: true,
+          matches: row => waiting.some(status => status === row.reviewStatus),
+          filter: { reviewStatus: waiting },
+        },
+        rejected: { applies: true, matches: row => row.reviewStatus === 'NOT_OK', filter: { reviewStatus: ['NOT_OK'] } },
+        export_failed: {
+          applies: true,
+          matches: row => failed.has(String(row.id)) && row.exportStatus !== 'EXPORTED',
+          filter: null,
+        },
+      };
+
+      const currencies = new CurrencyTotals();
+      for (const row of rows) {
+        const amount = billOf(row);
+        if (amount) currencies.add(amount);
+      }
+      const currency = currencies.primary();
+      const checks = CHECKS.map(check => {
+        const test = tests[check];
+        const found = test.applies ? rows.filter(test.matches) : [];
+        const examples = found
+          .map(row => {
+            const amount = billOf(row);
+            return {
+              accountingEntryId: text(row.id) ?? '',
+              performedAt: text(row.performedAt) ?? '',
+              merchant: text(record(row.merchant).name),
+              amount: amount?.minors ?? 0,
+              currency: amount?.currency ?? '',
+            };
+          })
+          .sort(oldestFirst)
+          .slice(0, MAX_EXAMPLES);
+        const total = found.reduce((sum, row) => {
+          const amount = billOf(row);
+          return amount && amount.currency === currency ? sum + amount.minors : sum;
+        }, 0);
+        return {
+          check,
+          checked: test.applies,
+          count: found.length,
+          total,
+          currency,
+          examples,
+          searchFilter: test.filter,
+        };
+      });
+      const ready = complete && checks.every(check => check.count === 0);
+      const open = checks.filter(check => check.count > 0).map(check => `${check.count} ${check.check.replace(/_/g, ' ')}`);
+      const summary = ready
+        ? `Ready: nothing stands between ${periodText(span)} and the export (${rows.length} entries read).`
+        : `Not ready to close ${periodText(span)}: ${open.length > 0 ? open.join(', ') : 'nothing found so far'}.` +
+          (complete ? '' : ' Not complete: Pleo had more than this tool reads.');
+      return structured(summary, {
+        period: periodOut(span),
+        ready,
+        currency,
+        checks,
+        entries: rows.length,
+        complete,
+      });
+    },
+  );
+
+  tool(
+    'pleo_review_queue',
+    'List Pleo Review Queue',
+    'Expenses waiting for review (for a reviewer, the company, a team, a tag reviewer or the employee) and expenses rejected in review, grouped by review status and team, oldest first, with employee names. Approving or rejecting is not in Pleo\'s external API; that stays in Pleo. Requires accounting-entries:read, team:read and employees:read.',
+    {
+      companyId: uuid,
+      from: dateOrTime.optional().describe('Purchase date from; default: no limit'),
+      to: dateOrTime.optional().describe('Purchase date to; default: no limit'),
+      teamIds: uuids,
+      statuses: z.array(z.enum(QUEUE_STATUSES)).min(1).max(QUEUE_STATUSES.length).optional().describe('Default: all of them'),
+    },
+    queueOutput,
+    async input => {
+      const nowMs = Date.now();
+      const range: Row = {};
+      if (input.from || input.to) {
+        const span = period(input.from ?? '2000-01-01', input.to ?? new Date(nowMs).toISOString().slice(0, 10), 'performedAt');
+        Object.assign(range, periodFilter(span));
+      }
+      const { rows, complete } = await readEntries(client, input.companyId, {
+        ...range,
+        teamIds: input.teamIds,
+        reviewStatus: input.statuses ?? [...QUEUE_STATUSES],
+      });
+      const wanted = new Set<string>(input.statuses ?? QUEUE_STATUSES);
+      const queued = rows.filter(row => wanted.has(String(row.reviewStatus)));
+      const currencies = new CurrencyTotals();
+      for (const row of queued) {
+        const amount = billOf(row);
+        if (amount) currencies.add(amount);
+      }
+      const currency = currencies.primary();
+      const [teams, people] =
+        queued.length > 0 ? await Promise.all([teamNames(client, input.companyId), employeeNames(client, input.companyId)]) : [new Map(), new Map()];
+      const buckets = new Map<string, Row[]>();
+      for (const row of queued) {
+        const key = `${String(row.reviewStatus)}|${idOf(row.teamId) ?? ''}`;
+        buckets.set(key, [...(buckets.get(key) ?? []), row]);
+      }
+      const groups = [...buckets.values()]
+        .map(list => {
+          const head = list[0] as Row;
+          const teamId = idOf(head.teamId);
+          const entries = list
+            .map(row => {
+              const base = listed(row, nowMs);
+              const employeeId = idOf(row.employeeId);
+              return {
+                accountingEntryId: base.accountingEntryId,
+                employee: employeeId === null ? null : people.get(employeeId)?.name ?? 'Unknown employee',
+                merchant: base.merchant,
+                amount: base.amount,
+                currency: base.currency,
+                performedAt: base.performedAt,
+                ageDays: base.ageDays,
+              };
+            })
+            .sort(oldestFirst);
+          return {
+            reviewStatus: String(head.reviewStatus),
+            teamId,
+            team: teamId === null ? null : teams.get(teamId) ?? 'Unknown team',
+            count: entries.length,
+            total: entries.filter(e => e.currency === currency).reduce((sum, e) => sum + e.amount, 0),
+            currency,
+            oldestDays: entries.reduce((max, e) => Math.max(max, e.ageDays), 0),
+            entries: entries.slice(0, MAX_LISTED),
+            moreEntries: Math.max(0, entries.length - MAX_LISTED),
+          };
+        })
+        .sort((a, b) => b.oldestDays - a.oldestDays || b.count - a.count);
+      const total = groups.reduce((sum, group) => sum + group.total, 0);
+      const perStatus = new Map<string, number>();
+      for (const group of groups) perStatus.set(group.reviewStatus, (perStatus.get(group.reviewStatus) ?? 0) + group.count);
+      const summary =
+        queued.length === 0
+          ? 'No expenses wait for review.'
+          : `${queued.length} expenses in review, ${currency ? humanAmount(total, currency) : ''}: ${[...perStatus]
+              .map(([status, count]) => `${count} ${status.toLowerCase().replace(/_/g, ' ')}`)
+              .join(', ')}. The oldest is ${groups[0]?.oldestDays ?? 0} days old.`;
+      return structured(summary + (complete ? '' : ' Not complete: Pleo had more than this tool reads.'), {
+        count: queued.length,
+        total,
+        currency,
+        groups,
+        otherCurrencies: currencies.others(currency),
+        complete,
+      });
+    },
+  );
+}

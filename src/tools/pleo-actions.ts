@@ -110,69 +110,7 @@ export function registerPleoActions(server: McpServer, client: PleoClient): void
     input => client.get(`/v1/companies/${pathParam(input.companyId)}/balance`),
   );
 
-  read(
-    'pleo_search_accounting_entries',
-    'Search Pleo Accounting Entries',
-    'Search expenses and other accounting entries of one company by date, employee, account, family, export status, review status, and whether an account, note or bookkeeping date is set. Requires accounting-entries:read.',
-    {
-      companyId: uuidSchema,
-      performedAtStart: z.string().trim().datetime({ offset: true }).optional(),
-      performedAtEnd: z.string().trim().datetime({ offset: true }).optional(),
-      bookkeepingDateStart: z.string().trim().datetime({ offset: true }).optional(),
-      bookkeepingDateEnd: z.string().trim().datetime({ offset: true }).optional(),
-      employeeIds: z.array(uuidSchema).max(100).optional(),
-      accountIds: z.array(uuidSchema).max(100).optional(),
-      families: z
-        .array(
-          z.enum([
-            'BALANCE_AMENDMENT',
-            'BILL_INVOICE',
-            'CARD_PURCHASE',
-            'CASHBACK',
-            'CREDIT_NOTE',
-            'MILEAGE',
-            'OUT_OF_POCKET',
-            'OVERDRAFT',
-            'PER_DIEM',
-            'PLEO_INVOICE',
-            'REIMBURSEMENT',
-            'WALLET',
-            'BILL_INVOICE_PAYMENT',
-          ]),
-        )
-        .max(13)
-        .optional(),
-      exportStatus: z.array(z.enum(['CREATED', 'EXPORTED', 'EXPORTING', 'NOT_CREATED', 'NOT_EXPORTED', 'QUEUED'])).max(6).optional(),
-      reviewStatus: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
-      hasAccount: z.boolean().optional(),
-      hasNote: z.boolean().optional(),
-      hasBookkeepingDate: z.boolean().optional(),
-      includeDeleted: z.boolean().default(false),
-      before: cursorSchema,
-      after: cursorSchema,
-      limit: z.number().int().min(1).max(500).default(50),
-    },
-    input =>
-      client.post(
-        '/v1/accounting-entries:search',
-        { company_id: input.companyId, before: input.before, after: input.after, limit: input.limit },
-        given({
-          performedAtStart: input.performedAtStart,
-          performedAtEnd: input.performedAtEnd,
-          bookkeepingDateStart: input.bookkeepingDateStart,
-          bookkeepingDateEnd: input.bookkeepingDateEnd,
-          employeeIds: input.employeeIds,
-          accountIds: input.accountIds,
-          families: input.families,
-          exportStatus: input.exportStatus,
-          reviewStatus: input.reviewStatus,
-          hasAccount: input.hasAccount,
-          hasNote: input.hasNote,
-          hasBookkeepingDate: input.hasBookkeepingDate,
-          includeDeleted: input.includeDeleted,
-        }),
-      ),
-  );
+  // search_accounting_entries, with a fixed answer form, is in src/tools/pleo-summaries.ts.
 
   read(
     'pleo_get_accounting_entry',
