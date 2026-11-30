@@ -220,16 +220,25 @@ interface Pages {
   complete: boolean;
 }
 
-/** Every page of a cursor list, up to `maxPages`: `complete` is false when Pleo says there is more. */
-async function readPages(fetchPage: (after: string | undefined) => Promise<unknown>, maxPages: number, what: string): Promise<Pages> {
+/**
+ * Every page of a cursor list, up to `maxPages`: `complete` is false when Pleo says there is more. With `enough`, a
+ * list sorted so that the rest cannot matter stops at the first page holding a row that answers true.
+ */
+async function readPages(
+  fetchPage: (after: string | undefined) => Promise<unknown>,
+  maxPages: number,
+  what: string,
+  enough?: (row: Row) => boolean,
+): Promise<Pages> {
   const rows: Row[] = [];
   let after: string | undefined;
   for (let page = 0; page < maxPages; page += 1) {
     const answer = record(await patiently(() => fetchPage(after)));
     if (!Array.isArray(answer.data)) throw new Error(`Pleo did not answer with a list of ${what}.`);
-    rows.push(...answer.data.filter((row): row is Row => !!row && typeof row === 'object' && !Array.isArray(row)));
+    const found = answer.data.filter((row): row is Row => !!row && typeof row === 'object' && !Array.isArray(row));
+    rows.push(...found);
     const info = record(answer.pagination);
-    if (info.hasNextPage !== true) return { rows, complete: true };
+    if (info.hasNextPage !== true || (enough && found.some(enough))) return { rows, complete: true };
     const cursor = text(info.endCursor);
     if (cursor === null) return { rows, complete: false };
     after = cursor;
@@ -331,6 +340,8 @@ interface Period {
   dateField: DateField;
   start: number;
   end: number;
+  /** Whole calendar months the period covers, when it is given as whole months. */
+  months?: number;
 }
 
 const dateOrTime = z
@@ -351,15 +362,43 @@ function period(from: string, to: string, dateField: DateField): Period {
   const end = instant(to, true);
   if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error('The period is not a valid date range.');
   if (end < start) throw new Error('The period ends before it starts: give a "to" on or after "from".');
-  return { from: new Date(start).toISOString(), to: new Date(end).toISOString(), dateField, start, end };
+  return { from: new Date(start).toISOString(), to: new Date(end).toISOString(), dateField, start, end, months: wholeMonths(from, to, start, end) };
 }
 
-/** The period of the same length just before. */
+/**
+ * The number of whole calendar months a period covers when it is given as dates from the first day of a month to the
+ * last day of a month (a month, a quarter, a year); undefined for any other range.
+ */
+function wholeMonths(from: string, to: string, start: number, end: number): number | undefined {
+  if (!DATE_ONLY.test(from) || !DATE_ONLY.test(to)) return undefined;
+  const first = new Date(start);
+  const after = new Date(end + 1);
+  if (first.getUTCDate() !== 1 || after.getUTCDate() !== 1 || after.getUTCHours() !== 0) return undefined;
+  const months = after.getUTCFullYear() * 12 + after.getUTCMonth() - (first.getUTCFullYear() * 12 + first.getUTCMonth());
+  return months > 0 ? months : undefined;
+}
+
+/**
+ * The period just before: the same number of calendar months back when the period is whole months (November against
+ * October, a quarter against the quarter before, March against February), otherwise the same length.
+ */
 function previousOf(current: Period): Period {
-  const length = current.end - current.start + 1;
   const end = current.start - 1;
-  const start = current.start - length;
-  return { from: new Date(start).toISOString(), to: new Date(end).toISOString(), dateField: current.dateField, start, end };
+  let start: number;
+  if (current.months !== undefined) {
+    const first = new Date(current.start);
+    start = Date.UTC(first.getUTCFullYear(), first.getUTCMonth() - current.months, 1);
+  } else {
+    start = current.start - (current.end - current.start + 1);
+  }
+  return {
+    from: new Date(start).toISOString(),
+    to: new Date(end).toISOString(),
+    dateField: current.dateField,
+    start,
+    end,
+    months: current.months,
+  };
 }
 
 function periodFilter(span: Period): Row {
@@ -547,7 +586,12 @@ const summaryFilters = {
     .optional()
     .describe('Default: every status but CANCELLED and REJECTED'),
   reviewStatus: z.array(z.enum(REVIEW_STATUSES)).max(REVIEW_STATUSES.length).optional(),
-  compareWithPrevious: z.boolean().default(false).describe('Also the period of the same length just before'),
+  compareWithPrevious: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Also the period just before: the same number of calendar months back for whole months given as dates (last month, last quarter), otherwise the same length',
+    ),
   top: z.number().int().min(1).max(200).default(50).describe('The most groups listed; the rest are summed in `rest`'),
 };
 
@@ -1105,7 +1149,7 @@ export function registerPleoSummaries(server: McpServer, client: PleoClient): vo
   tool(
     'pleo_month_end_status',
     'Check Pleo Month-End Status',
-    'What stands between a period and the export to the accounting system: entries not exported, without an account, without a receipt, without a tag in required tag groups, waiting for review, rejected in review, and failed in an export job. Each check has a count, a total and up to ten examples without names, and the search_accounting_entries filter that lists them all where Pleo has one. ready is true only when every check is zero and everything was read. The period is by bookkeeping date (entries without one by purchase date) or by purchase date. Requires accounting-entries:read and export-jobs:read.',
+    'What stands between a period and the export to the accounting system: entries not exported, without an account, without a receipt, without a tag in required tag groups, waiting for review, rejected in review, and failed in an export job. Each check has a count, a total, up to ten example expenses (entry id, purchase time, merchant and amount: single expenses, so a tool for the bookkeeper), and the search_accounting_entries filter that lists them all where Pleo has one. ready is true only when every check is zero and everything was read. The period is by bookkeeping date (entries without one by purchase date) or by purchase date. Requires accounting-entries:read and export-jobs:read.',
     {
       companyId: uuid,
       from: dateOrTime,
@@ -1140,9 +1184,13 @@ export function registerPleoSummaries(server: McpServer, client: PleoClient): vo
             statuses: ['failed', 'completed_with_errors'],
             limit: PAGE,
             after,
+            sorting_keys: 'createdAt',
+            sorting_order: 'DESC',
           }),
         MAX_EXPORT_PAGES,
         'export jobs',
+        // Newest first: once a page reaches jobs created before the period, the older ones cannot matter.
+        job => Date.parse(String(job.createdAt)) < span.start,
       );
       complete = complete && jobs.complete;
       const recent = jobs.rows.filter(job => {

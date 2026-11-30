@@ -415,7 +415,7 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   {
     name: 'month_end_status',
     title: 'Pleo month-end status',
-    description: 'What stands between a period and the export to the accounting system, with counts, totals and examples without names.',
+    description: 'What stands between a period and the export to the accounting system, with counts, totals and example expenses (id, time, merchant, amount). For the bookkeeper.',
     riskLevel: 'read',
     summary: 'Pleo month-end status.',
     upstream: [post('/v1/accounting-entries:search'), get('/v3/export-jobs'), get('/v3/export-jobs/:id/items')],

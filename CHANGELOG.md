@@ -8,10 +8,12 @@
   `./gateway` (`src/tools/pleo-summaries.ts`), each with an `outputSchema`,
   `structuredContent` and a short text: `expense_summary` (spend by account,
   team, tag, merchant, family or month with names, totals and the period
-  before; no line per employee), `expense_summary_by_employee` (the same per
+  before, which for whole calendar months is the same number of months back;
+  no line per employee, though a very small group can still show one
+  person's purchases), `expense_summary_by_employee` (the same per
   employee, a tool of its own so a host can give a role the totals without
   each person's purchases), `expenses_missing_receipts` (per employee, oldest
-  first), `month_end_status` (seven checks and `ready`) and `review_queue`
+  first), `month_end_status` (seven checks and `ready`, with example expenses for the bookkeeper) and `review_queue`
   (per review status and team, oldest first). They read every page up to a
   fixed ceiling and say with `complete` whether they saw everything; amounts
   are minor units summed in the company's currency, never across currencies.

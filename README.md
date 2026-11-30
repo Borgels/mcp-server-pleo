@@ -188,10 +188,20 @@ that call.
 - `pleo_expense_summary` — spend in a period grouped by one or two of
   `account`, `team`, `tag` (with `tagGroupId`), `merchant`, `family` or
   `month`, with Pleo's names, totals, counts, entries without a value
-  (`unassigned`) and, with `compareWithPrevious`, the period of the same
-  length just before. Filters: families, teams, tags, accounts, status and
-  review status. **No line per employee**, so a host can give a role the
-  totals without each person's purchases.
+  (`unassigned`) and, with `compareWithPrevious`, the period just before:
+  for whole calendar months given as dates (from the first to the last day
+  of a month) the same number of months back, so November is compared with
+  October, a quarter with the quarter before and March with February, leap
+  years included; for any other range the same length just before. Filters:
+  families, teams, tags, accounts, status and review status. **No line per
+  employee**, so a host can give a role the totals without each person's
+  purchases. **The limit of totals:** a small group can still show one
+  person's purchases. A team of one person (`teamIds`) grouped by merchant or
+  month, a tag used by one person, or `groupBy: ["team", "merchant"]` with a
+  one-person team shows that person's spending almost line by line. That is
+  fine for a role that may see team totals; a host that must hide what each
+  person bought should not offer this tool to such a role in a company with
+  very small teams.
 - `pleo_expense_summary_by_employee` — the same per employee with names,
   optionally split further (`thenBy`). A separate tool so a host can grant it
   separately.
@@ -201,11 +211,16 @@ that call.
 - `pleo_month_end_status` — what stands between a period and the export:
   `not_exported`, `missing_account`, `missing_receipt`, `missing_tag` (with
   `requiredTagGroupIds`), `waiting_for_review`, `rejected` and
-  `export_failed`, each with a count, a total, up to ten examples without
-  names and the `search_accounting_entries` filter that lists them all where
-  Pleo has one. `ready` is true only when every check is zero and everything
-  was read. By bookkeeping date (entries with none yet by purchase date) or by
-  purchase date.
+  `export_failed`, each with a count, a total, up to ten example expenses and
+  the `search_accounting_entries` filter that lists them all where Pleo has
+  one. `ready` is true only when every check is zero and everything was read.
+  By bookkeeping date (entries with none yet by purchase date) or by purchase
+  date. Each example is a single expense: its id, purchase time, merchant and
+  amount. It names no employee, but the id leads to one through the other
+  tools, and in a small company the merchant and time often tell who it was.
+  It is a tool for the bookkeeper: a host should offer it only to a role that
+  may see single expenses. Failed export jobs are read newest first, and
+  reading stops at jobs created before the period.
 - `pleo_review_queue` — expenses waiting for review and expenses rejected in
   review, per review status and team, oldest first, with employee names.
   Approving or rejecting is not in Pleo's external API.

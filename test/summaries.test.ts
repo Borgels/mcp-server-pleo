@@ -334,6 +334,28 @@ describe('expense_summary', () => {
     expect(text).toContain('The period before (2026-07-01 to 2026-09-30): 250.00 DKK.');
   });
 
+  it('compares whole calendar months with the same number of months before, leap years included', async () => {
+    const fake = fakePleo({ entries: [] });
+    const cases: Array<[string, string, string, string]> = [
+      ['2026-11-01', '2026-11-30', '2026-10-01T00:00:00.000Z', '2026-10-31T23:59:59.999Z'],
+      ['2026-07-01', '2026-09-30', '2026-04-01T00:00:00.000Z', '2026-06-30T23:59:59.999Z'],
+      ['2026-03-01', '2026-03-31', '2026-02-01T00:00:00.000Z', '2026-02-28T23:59:59.999Z'],
+      ['2028-03-01', '2028-03-31', '2028-02-01T00:00:00.000Z', '2028-02-29T23:59:59.999Z'],
+      ['2028-02-01', '2028-02-29', '2028-01-01T00:00:00.000Z', '2028-01-31T23:59:59.999Z'],
+      ['2027-01-01', '2027-12-31', '2026-01-01T00:00:00.000Z', '2026-12-31T23:59:59.999Z'],
+      // Not whole months: the same length just before.
+      ['2026-11-10', '2026-11-19', '2026-10-31T00:00:00.000Z', '2026-11-09T23:59:59.999Z'],
+      ['2026-11-01', '2026-11-15', '2026-10-17T00:00:00.000Z', '2026-10-31T23:59:59.999Z'],
+    ];
+    for (const [from, to, previousFrom, previousTo] of cases) {
+      const { data } = await call(fake, 'expense_summary', { companyId: COMPANY, from, to, groupBy: ['family'], compareWithPrevious: true });
+      expect(data.previousPeriod, `${from} to ${to}`).toEqual({ from: previousFrom, to: previousTo, dateField: 'performedAt' });
+    }
+    // The previous period is what is asked of Pleo.
+    const searches = fake.calls.filter(c => c.path === '/v1/accounting-entries:search');
+    expect(searches[1]!.body).toMatchObject({ performedAtStart: '2026-10-01T00:00:00.000Z', performedAtEnd: '2026-10-31T23:59:59.999Z' });
+  });
+
   it('groups by a project tag and by merchant and family', async () => {
     const fake = fakePleo({
       entries: [
@@ -472,7 +494,7 @@ describe('expenses_missing_receipts', () => {
 });
 
 describe('month_end_status', () => {
-  it('counts every check with examples without names, and is not ready', async () => {
+  it('counts every check with example expenses, and is not ready', async () => {
     const day = (d: number) => `2026-10-${String(d).padStart(2, '0')}T10:00:00Z`;
     const failedEntry = entry({ exportStatus: 'NOT_EXPORTED', performedAt: day(9), bookkeepingDate: day(9) });
     const fake = fakePleo({
@@ -524,7 +546,10 @@ describe('month_end_status', () => {
     const itemCalls = fake.calls.filter(c => c.path.endsWith('/items'));
     expect(itemCalls).toHaveLength(1);
     expect(itemCalls[0]!.url.searchParams.get('status')).toBe('failed');
-    expect(fake.calls.find(c => c.path === '/v3/export-jobs')!.url.searchParams.getAll('statuses')).toEqual(['failed', 'completed_with_errors']);
+    const jobsCall = fake.calls.find(c => c.path === '/v3/export-jobs')!;
+    expect(jobsCall.url.searchParams.getAll('statuses')).toEqual(['failed', 'completed_with_errors']);
+    expect(jobsCall.url.searchParams.get('sorting_keys')).toBe('createdAt');
+    expect(jobsCall.url.searchParams.get('sorting_order')).toBe('DESC');
     expect(text).toContain('Not ready to close 2026-10-01 to 2026-10-31: 3 not exported');
   });
 
@@ -534,6 +559,25 @@ describe('month_end_status', () => {
     expect(data.ready).toBe(true);
     expect(data.checks.find((c: Row) => c.check === 'missing_tag')).toMatchObject({ checked: false, count: 0 });
     expect(text).toContain('Ready');
+  });
+
+  it('stops reading export jobs, newest first, at jobs created before the period', async () => {
+    let pages = 0;
+    const fake = fakePleo({
+      entries: [entry()],
+      before: (_method, path) => {
+        if (path !== '/v3/export-jobs') return undefined;
+        pages += 1;
+        // A long list: the second page reaches a job from before the period.
+        const job = pages === 1 ? { id: JOB, status: 'failed', createdAt: '2026-11-02T08:00:00Z' } : { id: id('eeeeeeee', 9), status: 'failed', createdAt: '2026-09-01T08:00:00Z' };
+        return json({ data: [job], pagination: { hasNextPage: true, endCursor: String(pages) } });
+      },
+    });
+    const { data } = await call(fake, 'month_end_status', { companyId: COMPANY, from: '2026-10-01', to: '2026-10-31', dateField: 'performedAt' });
+    expect(pages).toBe(2);
+    expect(fake.calls.filter(c => c.path.endsWith('/items'))).toHaveLength(1);
+    expect(data.complete).toBe(true);
+    expect(data.ready).toBe(true);
   });
 
   it('is not ready when it could not read everything', async () => {
