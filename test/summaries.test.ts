@@ -584,6 +584,7 @@ describe('month_end_status', () => {
     expect(data.exported).toBe(false);
     // Of the three not exported: the failed one is in the way, the other two can go.
     expect(data.exportable).toEqual({ count: 2, total: 1_000 + 6_000 });
+    expect(data.onTheWay).toEqual({ count: 0, total: 0 });
     expect(data).not.toHaveProperty('ready');
     const notExported = data.checks.find((c: Row) => c.check === 'not_exported');
     expect(notExported.total).toBe(1_000 + 10_000 + 6_000);
@@ -610,6 +611,7 @@ describe('month_end_status', () => {
     expect(data.exported).toBe(true);
     expect(data.readyForExport).toBe(true);
     expect(data.exportable).toEqual({ count: 0, total: 0 });
+    expect(data.onTheWay).toEqual({ count: 0, total: 0 });
     expect(data.checks.find((c: Row) => c.check === 'missing_tag')).toMatchObject({ checked: false, count: 0 });
     expect(text).toContain('Everything in 2026-10-01 to 2026-10-31 is exported');
   });
@@ -626,11 +628,45 @@ describe('month_end_status', () => {
     const { data, text } = await call(fake, 'month_end_status', { companyId: COMPANY, from: '2026-10-01', to: '2026-10-31' });
     expect(data.readyForExport).toBe(true);
     expect(data.exported).toBe(false);
-    expect(data.exportable).toEqual({ count: 2, total: 15_000 });
+    expect(data.exportable).toEqual({ count: 1, total: 12_000 });
+    expect(data.onTheWay).toEqual({ count: 1, total: 3_000 });
     expect(data.checks.find((c: Row) => c.check === 'not_exported').count).toBe(2);
     expect(data.checks.find((c: Row) => c.check === 'missing_receipt').count).toBe(1);
-    expect(text).toContain('Ready for export: the 2 entries in 2026-10-01 to 2026-10-31 not yet exported, 150.00 DKK, have nothing in the way.');
+    expect(text).toContain('Ready for export: the 1 entries in 2026-10-01 to 2026-10-31 not yet exported, 120.00 DKK, have nothing in the way.');
+    expect(text).toContain('1 more are already on their way in an export job.');
     expect(text).toContain('Already exported, still open: 1 missing receipt.');
+  });
+
+  it('counts entries already in an export job as on their way, never as exportable or exported', async () => {
+    const fake = fakePleo({
+      entries: [
+        entry({ exportStatus: 'QUEUED', minors: 1_000 }),
+        entry({ exportStatus: 'EXPORTING', minors: 2_000 }),
+        entry({ exportStatus: 'CREATED', minors: 4_000 }),
+        entry({ exportStatus: 'NOT_CREATED', minors: 8_000 }),
+        entry({ exportStatus: 'NOT_EXPORTED', minors: 16_000 }),
+        // On its way, but waiting for review: not in the way, because it is already in an export job.
+        entry({ exportStatus: 'QUEUED', reviewStatus: 'WAITING_FOR_REVIEWER', minors: 32_000 }),
+      ],
+    });
+    const { data, text } = await call(fake, 'month_end_status', { companyId: COMPANY, from: '2026-10-01', to: '2026-10-31' });
+    expect(data.exportable).toEqual({ count: 2, total: 8_000 + 16_000 });
+    expect(data.onTheWay).toEqual({ count: 4, total: 1_000 + 2_000 + 4_000 + 32_000 });
+    expect(data.exported).toBe(false);
+    expect(data.readyForExport).toBe(true);
+    expect(data.checks.find((c: Row) => c.check === 'not_exported').count).toBe(6);
+    expect(text).toContain('4 more are already on their way in an export job.');
+  });
+
+  it('says there are no entries in an empty period, instead of everything being exported', async () => {
+    const fake = fakePleo({ entries: [] });
+    const { data, text } = await call(fake, 'month_end_status', { companyId: COMPANY, from: '2026-10-01', to: '2026-10-31' });
+    expect(data.entries).toBe(0);
+    expect(data.complete).toBe(true);
+    expect(data.exportable).toEqual({ count: 0, total: 0 });
+    expect(data.onTheWay).toEqual({ count: 0, total: 0 });
+    expect(text).toContain('No entries in 2026-10-01 to 2026-10-31: nothing to export.');
+    expect(text).not.toContain('is exported');
   });
 
   it('is not ready for export while an entry not yet exported waits for review', async () => {
