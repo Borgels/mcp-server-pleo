@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.0 (2026-11-30)
+
+### Changes
+
+- **Removed:** `review_queue`. What waits for review is a
+  `search_accounting_entries` search with `reviewStatus` (and `withNames` for
+  the names), and `month_end_status` counts it with examples.
+- **Changed answer:** `expense_summary` and `expense_summary_by_employee` no
+  longer take `compareWithPrevious` and no longer answer with
+  `previousPeriod` or `previousTotal`. To compare, ask for each period on its
+  own.
+- **Changed answer:** `month_end_status` has two states instead of `ready`:
+  `readyForExport` (every entry not yet exported can be exported: none of them
+  misses an account, a receipt or a tag, waits for review, is rejected or
+  failed in an export job) and `exported` (every entry in the period is
+  exported), both only when everything was read. `exportable` counts the
+  entries not yet exported with nothing in the way, with their total. Not
+  being exported yet is no longer counted as something in the way.
+- `search_accounting_entries` takes `withNames`: each entry then also has
+  `names` with the employee, team, account, VAT code and tags (with their tag
+  groups) behind its ids, looked up in Pleo only for the kinds the page holds.
+- `expenses_missing_receipts` and the `missing_receipt` check: an expense
+  whose receipt is marked as lost in Pleo is not missing. Pleo's Lost Receipt
+  feature attaches a generated receipt (receipt source `LOST_RECEIPT`), so it
+  has a receipt like any other; this is now documented and tested.
+
 ## 0.7.0 (2026-11-30)
 
 ### Changes
