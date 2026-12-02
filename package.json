@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-pleo",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Policy-aware MCP server for the Pleo API.",
   "type": "module",
   "main": "./dist/transports/stdio.js",

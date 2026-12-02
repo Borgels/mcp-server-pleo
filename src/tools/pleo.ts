@@ -459,7 +459,13 @@ export function registerPleoTools(server: McpServer, client: PleoClient): void {
   registerPleoSummaries(server, client);
 }
 
-const BATCH_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(BATCH_TOOLS));
+/**
+ * Whether a tool is a batch tool. Read when a call is made, never at module load: pleo-batches.ts imports this module,
+ * so in a bundle BATCH_TOOLS may not be defined yet when this module's body runs (0.9.0 failed to load).
+ */
+function isBatchTool(tool: string): boolean {
+  return Object.hasOwn(BATCH_TOOLS, tool);
+}
 
 export async function runAuditedTool<T>(
   tool: string,
@@ -482,7 +488,7 @@ export async function runAuditedTool<T>(
   }
 
   // A batch tool's rows are counted, never written to the audit.
-  const rows = BATCH_TOOL_NAMES.has(tool) && Array.isArray((input as { items?: unknown } | null)?.items)
+  const rows = isBatchTool(tool) && Array.isArray((input as { items?: unknown } | null)?.items)
     ? ((input as { items: unknown[] }).items.length)
     : undefined;
   await writeAuditEvent({ tool, action: 'start', target, reason: policy.reason, ...auditOptions, ...(rows === undefined ? {} : { batch: { items: rows } }) });
