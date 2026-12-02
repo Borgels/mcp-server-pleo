@@ -266,6 +266,16 @@ when it returns one.
   purchase that Pleo finds from the amount, currency, card's last four
   digits, merchant and time; without a match the receipt goes to the
   receipt inbox.
+- Changes in batch: `pleo_create_vendors`, `pleo_update_vendors`,
+  `pleo_create_tags`, `pleo_update_tags` (up to 200 rows each) and
+  `pleo_attach_receipts` (up to 20 rows) take `items` and do per row what
+  their single tool does. Every row is checked before anything is sent (one
+  bad row and nothing is sent); each row is its own request, at most 4 at a
+  time; the answer has one outcome per row: `ok`, `failed` (not carried out)
+  or `unknown` (may have been carried out: check it before repeating it).
+  After a 401, 403 or 429 no more rows are sent. Pleo's external API has no
+  endpoint that sets account, VAT code or tags on an existing expense, so
+  there is no tool for that.
 - Teams: `pleo_create_team`, `pleo_update_team`, `pleo_add_team_members`,
   `pleo_remove_team_member`, `pleo_delete_team`.
 - Export: `pleo_create_export_job`, `pleo_report_export_job`,
@@ -534,6 +544,23 @@ The module exports:
 | `create_bookkeeping_category` | write | no | `POST /v1/bookkeeping-categories` |
 | `update_bookkeeping_category` | write | no | `PUT /v1/bookkeeping-categories/:id` |
 | `delete_employee` | destructive | no | `GET /v2/employees/:id`, `POST /v1/accounting-entries:search`, `POST /v1/accounting-entries/receipts:search`, `DELETE /v2/employees/:id` |
+| `create_vendors` | write | no | `POST /v1/vendors` per row |
+| `update_vendors` | write | no | `GET /v1/vendors/:id`, `PUT /v1/vendors/:id` per row |
+| `create_tags` | write | no | `POST /v0/tag-groups/:id/tags` per row |
+| `update_tags` | write | no | `GET /v0/tags/:id`, `PUT /v0/tags/:id` per row |
+| `attach_receipts` | write | no | `POST /v2/accounting-entries:enrich` per row |
+
+**Changes in batch.** A batch tool carries `batch: { itemsField: 'items',
+maxItems, rowTool, itemLogFields }` in the catalog: `rowTool` is the single
+tool each row runs as (same risk level, same upstream requests), and
+`itemLogFields` are the fields of a row a host may log per row before the
+call (ids, amounts, dates, currency and country codes; never names, codes,
+card digits or receipts). The answer's `structuredContent` has `total`, `ok`,
+`failed`, `unknown` and `items`, one outcome per row by its `index`; the text
+starts with a summary that says which rows may have been carried out. Only a
+batch in which every row failed is an error. A batch result withheld by the
+key check says that its rows may have been carried out. For the host's
+permission check a batch is one call to one tool.
 
 The guarded REST read (`pleo_rest_read`) and the prepare/commit pair stay in
 the MCP server only: a free-form read or write cannot be described by one

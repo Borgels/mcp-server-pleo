@@ -16,6 +16,8 @@ export interface PleoAuditEvent {
   operationHash?: string;
   idempotencyKey?: string;
   error?: unknown;
+  /** A batch (src/batch.ts): its number of rows, and on the finish record the count of each outcome. Numbers only. */
+  batch?: { items: number; ok?: number; failed?: number; unknown?: number };
 }
 
 /**
@@ -78,6 +80,7 @@ export async function writeAuditEvent(event: PleoAuditEvent): Promise<void> {
     reason: event.reason,
     // A fixed code, never the error's message: a failing sink or handler can carry any text (#38 review).
     error: event.error === undefined ? undefined : auditErrorCode(event.error),
+    batch: event.batch,
   };
   // Redacted with the shared redactDeep (the call scope's redactor, numbers and depth included), then copied
   // through JSON: plain data, without undefined fields, that the server does not keep. The second pass is the final

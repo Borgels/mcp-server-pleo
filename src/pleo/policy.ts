@@ -89,6 +89,12 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   'pleo_create_bookkeeping_category',
   'pleo_update_bookkeeping_category',
   'pleo_delete_employee',
+  // Changes in batch (src/tools/pleo-batches.ts).
+  'pleo_create_vendors',
+  'pleo_update_vendors',
+  'pleo_create_tags',
+  'pleo_update_tags',
+  'pleo_attach_receipts',
 ]);
 
 export function checkToolPolicy(toolName: string): PleoPolicyDecision {

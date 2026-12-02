@@ -748,6 +748,12 @@ describe('fixed answer form', () => {
       'expense_summary_by_employee',
       'expenses_missing_receipts',
       'month_end_status',
+      // Changes in batch answer in a fixed form too: counts and one outcome per row.
+      'create_vendors',
+      'update_vendors',
+      'create_tags',
+      'update_tags',
+      'attach_receipts',
     ]);
     expect(pleoToolCatalog.find(e => e.name === 'month_end_status')!.outputSchema).toMatchObject({
       type: 'object',

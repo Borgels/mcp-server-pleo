@@ -17,6 +17,8 @@ import {
   verifyPreparedRequest,
 } from '../pleo/requests.js';
 import { registerPleoActions } from './pleo-actions.js';
+import { BATCH_TOOLS, batchOutcomeOf, registerPleoBatches } from './pleo-batches.js';
+import { batchChangedNothing } from '../batch.js';
 import { registerPleoSummaries } from './pleo-summaries.js';
 
 const uuidSchema = z.string().trim().uuid();
@@ -453,8 +455,11 @@ export function registerPleoTools(server: McpServer, client: PleoClient): void {
   );
 
   registerPleoActions(server, client);
+  registerPleoBatches(server, client);
   registerPleoSummaries(server, client);
 }
+
+const BATCH_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(BATCH_TOOLS));
 
 export async function runAuditedTool<T>(
   tool: string,
@@ -476,11 +481,24 @@ export async function runAuditedTool<T>(
     throw new Error(policy.reason);
   }
 
-  await writeAuditEvent({ tool, action: 'start', target, reason: policy.reason, ...auditOptions });
+  // A batch tool's rows are counted, never written to the audit.
+  const rows = BATCH_TOOL_NAMES.has(tool) && Array.isArray((input as { items?: unknown } | null)?.items)
+    ? ((input as { items: unknown[] }).items.length)
+    : undefined;
+  await writeAuditEvent({ tool, action: 'start', target, reason: policy.reason, ...auditOptions, ...(rows === undefined ? {} : { batch: { items: rows } }) });
 
   try {
     const result = await call();
-    await writeAuditEvent({ tool, action: 'finish', target, status: 'ok', ...auditOptions });
+    // A batch: the counts of its outcomes in the finish record, and an error status only when every row failed.
+    const batch = rows === undefined ? undefined : batchOutcomeOf(result);
+    await writeAuditEvent({
+      tool,
+      action: 'finish',
+      target,
+      status: batch && batchChangedNothing(batch) ? 'error' : 'ok',
+      ...auditOptions,
+      ...(batch ? { batch: { items: batch.total, ok: batch.ok, failed: batch.failed, unknown: batch.unknown } } : {}),
+    });
     return result;
   } catch (error) {
     await writeAuditEvent({
