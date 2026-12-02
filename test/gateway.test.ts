@@ -128,6 +128,22 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   create_bookkeeping_category: { companyId: COMPANY, name: 'Software', categoryGroupId: ID },
   update_bookkeeping_category: { categoryId: ID, name: 'Software', categoryGroupId: ID },
   delete_employee: { employeeId: ID },
+  create_vendors: { items: [{ companyId: COMPANY, name: 'Kontorforsyning', defaultCurrency: 'DKK' }] },
+  update_vendors: { items: [{ vendorId: ID, country: 'DK' }] },
+  create_tags: { items: [{ groupId: ID, code: 'P-101' }] },
+  update_tags: { items: [{ tagId: ID, name: 'Nyt lager, fase 3' }] },
+  attach_receipts: {
+    items: [
+      {
+        amount: 12500,
+        currency: 'DKK',
+        cardLastFourDigits: '1234',
+        merchantName: 'Kontorforsyning',
+        performedAt: '2026-11-20T10:00:00Z',
+        receipts: [RECEIPT],
+      },
+    ],
+  },
 };
 
 /** The risk of every gateway tool, in catalog order. */
@@ -192,6 +208,11 @@ const RISKS: Array<[string, string]> = [
   ['create_bookkeeping_category', 'write'],
   ['update_bookkeeping_category', 'write'],
   ['delete_employee', 'destructive'],
+  ['create_vendors', 'write'],
+  ['update_vendors', 'write'],
+  ['create_tags', 'write'],
+  ['update_tags', 'write'],
+  ['attach_receipts', 'write'],
 ];
 
 /** Pleo's answers as the change tools read them: a tag names its group, a usage lists no use, a search finds nothing. */

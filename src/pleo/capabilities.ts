@@ -305,6 +305,11 @@ export const PLEO_CAPABILITIES: PleoCapability[] = [
   action('pleo_create_bookkeeping_category', 'Create Bookkeeping Category', 'Add a bookkeeping category.', 'write', ['categories:write'], ['category']),
   action('pleo_update_bookkeeping_category', 'Update Bookkeeping Category', 'Change a bookkeeping category.', 'write', ['categories:write'], ['category']),
   action('pleo_delete_employee', 'Delete Employee', 'Remove an employee with no history in Pleo.', 'write', ['users:read', 'accounting-entries:read'], ['employee', 'delete', 'offboarding']),
+  action('pleo_create_vendors', 'Create Vendors', 'Create many vendors in one call.', 'write', ['vendors:write'], ['vendors', 'suppliers', 'create', 'batch', 'many']),
+  action('pleo_update_vendors', 'Update Vendors', 'Change many vendors in one call.', 'write', ['vendors:read', 'vendors:write'], ['vendors', 'suppliers', 'update', 'batch', 'many']),
+  action('pleo_create_tags', 'Create Tags', 'Add many tags, e.g. one per project, in one call.', 'write', ['tag-groups:write'], ['tags', 'projects', 'create', 'batch', 'many']),
+  action('pleo_update_tags', 'Update Tags', 'Change many tags in one call.', 'write', ['tag-groups:read', 'tag-groups:write'], ['tags', 'update', 'batch', 'many']),
+  action('pleo_attach_receipts', 'Attach Receipts', 'Attach receipts and tags to many card purchases in one call.', 'write', ['accounting-entries:write'], ['receipts', 'attach', 'missing receipt', 'tags', 'batch', 'many']),
 ];
 
 /** Capabilities matching the query, best first; only those in `offered` when it is given (a gateway instance). */

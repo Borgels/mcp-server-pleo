@@ -40,7 +40,7 @@ const currencySchema = z.string().trim().regex(/^[A-Z]{3}$/, 'a three-letter cur
 const receiptSchema = z.string().trim().min(16).max(14_000_000).regex(/^[A-Za-z0-9+/=\s]+$/, 'base64 text');
 
 /** The `data` of a Pleo answer `{ data: ... }`, or the answer itself. */
-function dataOf(answer: unknown): Record<string, unknown> {
+export function dataOf(answer: unknown): Record<string, unknown> {
   if (answer && typeof answer === 'object' && 'data' in answer) {
     const data = (answer as { data: unknown }).data;
     if (data && typeof data === 'object' && !Array.isArray(data)) return data as Record<string, unknown>;
@@ -49,7 +49,7 @@ function dataOf(answer: unknown): Record<string, unknown> {
 }
 
 /** Only the fields that were given: Pleo's update bodies treat a missing field and a null differently. */
-function given(fields: Record<string, unknown>): Record<string, unknown> {
+export function given(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 

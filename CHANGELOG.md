@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.0 (2026-12-02)
+
+### Changes in batch
+
+- New tools change many rows in one call (`items`), each row as its single
+  tool does (#68): `pleo_create_vendors` and `pleo_update_vendors` (up to 200
+  vendors), `pleo_create_tags` and `pleo_update_tags` (up to 200 tags, e.g. one
+  per project) and `pleo_attach_receipts` (up to 20 card purchases, as each row
+  carries up to 5 receipt files). The shared `src/batch.ts` comes from the
+  server template.
+- Every row is checked before anything is sent: its fields, a time on a
+  receipt row, that an updated tag changes something, and that no two rows
+  change the same vendor or tag. One bad row and nothing is sent.
+- Pleo has no batch endpoint for these, so each row is its own request, at most
+  4 at a time. The answer has one outcome per row in `structuredContent`:
+  `ok`, `failed` (not carried out: the read before the write was refused, or
+  Pleo refused the write with a 4xx) or `unknown` (may have been carried out).
+  After a 401, 403 or 429 no more rows are sent. Only a batch in which every
+  row failed is an error. The audit records count the rows and their outcomes
+  (`batch`), never the rows.
+- Gateway catalog: `batch: { itemsField, maxItems, rowTool, itemLogFields }` on
+  a batch tool, with the risk level and upstream requests of its single tool.
+  `MAX_BATCH_ITEMS` and the outcome types are exported from `./gateway`. A
+  withheld batch result says that its rows may have been carried out.
+- Not added: a tool that sets account, VAT code or tags on existing expenses.
+  Pleo's external API has no endpoint that changes an accounting entry; tags
+  can only be given with a receipt (`attach_receipt(s)`).
+
 ## 0.8.2 (2026-11-30)
 
 - CI and publish workflows check out the code with `persist-credentials: false`,

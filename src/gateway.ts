@@ -21,7 +21,9 @@ import {
   type ResolvedInstancePolicy,
 } from './pleo/scope.js';
 import { registerPleoTools } from './tools/pleo.js';
-import { fixedOutputs, withheldResult } from './fallbacks.js';
+import { fixedOutputs, withheldBatchResult, withheldResult } from './fallbacks.js';
+import { batchChangedNothing, MAX_BATCH_ITEMS } from './batch.js';
+import { BATCH_TOOLS, batchOutcomeOf, type BatchToolName } from './tools/pleo-batches.js';
 import { admitsKey, keyRefusedText, leaksSecret, sealedError } from './key-admission.js';
 import { basicCredential, REDACTION_MARKER, SecretRedactor } from './upstream-http.js';
 
@@ -52,6 +54,26 @@ import { basicCredential, REDACTION_MARKER, SecretRedactor } from './upstream-ht
 
 export type { AuditSink, InstancePolicy } from './pleo/scope.js';
 export { GatewayConfigError } from './pleo/scope.js';
+export { MAX_BATCH_ITEMS } from './batch.js';
+export type { BatchItemOutcome as GatewayBatchItemOutcome, BatchOutcome as GatewayBatchOutcome, BatchStatus as GatewayBatchStatus } from './batch.js';
+
+/**
+ * A batch tool (src/batch.ts): it changes many independent rows of one single tool (`rowTool`, without the prefix) in
+ * one call. The rows are in the input field `itemsField` (always `items`), 1 to `maxItems` of them (never more than
+ * MAX_BATCH_ITEMS, 200). Every row is checked before anything is sent, and the answer's `structuredContent` is a
+ * GatewayBatchOutcome: counts, and one outcome per row (`ok`, `failed` with a reason, or `unknown`: may have been
+ * carried out), tied to its row by `index`.
+ *
+ * For the host's log: `itemLogFields` names the fields of a row that are safe to log (ids, amounts, dates, currency and
+ * country codes; never names or free text), so the host can write one line per row before it calls the tool, and one
+ * outcome per row after it. The call is one call for the host's permission check, with the risk level of `rowTool`.
+ */
+export interface GatewayBatch {
+  readonly itemsField: 'items';
+  readonly maxItems: number;
+  readonly rowTool: string;
+  readonly itemLogFields: readonly string[];
+}
 
 export type GatewayRiskLevel = 'read' | 'write' | 'destructive';
 export type GatewayJsonValue =
@@ -75,6 +97,8 @@ export interface GatewayToolDefinition {
    * (search_accounting_entries and the summaries). Absent for the others.
    */
   outputSchema?: GatewayJsonObject;
+  /** Present on a batch tool only (see GatewayBatch). */
+  batch?: GatewayBatch;
 }
 
 /**
@@ -120,6 +144,8 @@ export interface GatewayToolCatalogEntry {
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** JSON Schema of `structuredContent`, for the tools that answer in a fixed form. */
   readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** Present on a batch tool only (see GatewayBatch). */
+  readonly batch?: GatewayBatch;
   /** Every Pleo request the tool may make. Empty for a tool that does not call Pleo. */
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
@@ -164,6 +190,8 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   summary: string;
   upstream: readonly GatewayUpstreamOperation[];
   broad?: boolean;
+  /** A batch tool: its name in BATCH_TOOLS (src/tools/pleo-batches.ts). */
+  batch?: BatchToolName;
 }> = [
   {
     name: 'search_capabilities',
@@ -661,6 +689,52 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     summary: 'Pleo employee deleted.',
     upstream: [get('/v2/employees/:id'), post('/v1/accounting-entries:search'), post('/v1/accounting-entries/receipts:search'), del('/v2/employees/:id')],
   },
+
+  {
+    name: 'create_vendors',
+    title: 'Create Pleo vendors',
+    description: 'Create many vendors in one call (batch of create_vendor).',
+    riskLevel: 'write',
+    summary: 'Pleo vendors created.',
+    upstream: [post('/v1/vendors')],
+    batch: 'pleo_create_vendors',
+  },
+  {
+    name: 'update_vendors',
+    title: 'Update Pleo vendors',
+    description: 'Change many vendors in one call (batch of update_vendor).',
+    riskLevel: 'write',
+    summary: 'Pleo vendors updated.',
+    upstream: [get('/v1/vendors/:id'), put('/v1/vendors/:id')],
+    batch: 'pleo_update_vendors',
+  },
+  {
+    name: 'create_tags',
+    title: 'Create Pleo tags',
+    description: 'Add many tags to tag groups in one call (batch of create_tag).',
+    riskLevel: 'write',
+    summary: 'Pleo tags created.',
+    upstream: [post('/v0/tag-groups/:id/tags')],
+    batch: 'pleo_create_tags',
+  },
+  {
+    name: 'update_tags',
+    title: 'Update Pleo tags',
+    description: 'Change many tags in one call (batch of update_tag).',
+    riskLevel: 'write',
+    summary: 'Pleo tags updated.',
+    upstream: [get('/v0/tags/:id'), put('/v0/tags/:id')],
+    batch: 'pleo_update_tags',
+  },
+  {
+    name: 'attach_receipts',
+    title: 'Attach receipts to Pleo card purchases',
+    description: 'Attach receipts and tags to many card purchases in one call (batch of attach_receipt).',
+    riskLevel: 'write',
+    summary: 'Pleo receipts handled.',
+    upstream: [post('/v2/accounting-entries:enrich')],
+    batch: 'pleo_attach_receipts',
+  },
 ];
 
 type RegisteredHandler = (input: Record<string, unknown>) => Promise<unknown>;
@@ -737,8 +811,29 @@ function definition(tool: (typeof GATEWAY_TOOLS)[number]): GatewayToolDefinition
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(registered.inputSchema),
     ...(registered.outputSchema ? { outputSchema: toJsonSchema(registered.outputSchema, 'output') } : {}),
+    ...(tool.batch ? { batch: gatewayBatch(tool.name, tool.batch, registered.inputSchema) } : {}),
   };
 }
+
+/** The catalog's batch entry, checked against the input schema: the limit it names is the one the schema enforces. */
+function gatewayBatch(name: string, batch: BatchToolName, inputSchema: z.ZodType): GatewayBatch {
+  const spec = BATCH_TOOLS[batch];
+  if (!Number.isInteger(spec.maxItems) || spec.maxItems < 1 || spec.maxItems > MAX_BATCH_ITEMS) {
+    throw new Error(`${name}: a batch tool takes 1 to ${MAX_BATCH_ITEMS} rows per call.`);
+  }
+  const items = (toJsonSchema(inputSchema).properties as Record<string, { maxItems?: unknown }> | undefined)?.items;
+  if (items?.maxItems !== spec.maxItems) throw new Error(`${name}: batch maxItems must equal the limit of its items.`);
+  return {
+    itemsField: 'items',
+    maxItems: spec.maxItems,
+    rowTool: spec.rowTool.slice(TOOL_PREFIX.length),
+    itemLogFields: [...spec.itemLogFields],
+  };
+}
+
+const BATCH_GATEWAY_TOOLS: ReadonlySet<string> = new Set(
+  GATEWAY_TOOLS.filter(tool => tool.batch).map(tool => `${TOOL_PREFIX}${tool.name}`),
+);
 
 /** All gateway tools, as definitions (names without the prefix). */
 export const pleoGatewayTools: GatewayToolDefinition[] = GATEWAY_TOOLS.map(definition);
@@ -875,8 +970,10 @@ function buildPleoGateway(options: PleoGatewayOptions, apiKey: string, redactor:
               result.isError ? (redactDeep(result, redactor) as GatewayToolResult) : result,
             );
             // The sink check, as the very last step: a result that holds a piece of the key anywhere, outer fields
-            // and the JSON text included, is withheld whole.
-            return leaksSecret(final, redactor) ? withheldResult() : final;
+            // and the JSON text included, is withheld whole. A withheld batch never reads as if nothing happened.
+            if (!leaksSecret(final, redactor)) return final;
+            const name = typeof toolName === 'string' ? canonicalToolName(toolName) : '';
+            return BATCH_GATEWAY_TOOLS.has(name) ? withheldBatchResult() : withheldResult();
           }),
       );
     },
@@ -900,7 +997,10 @@ function buildPleoGateway(options: PleoGatewayOptions, apiKey: string, redactor:
       }
 
       const result = await tool.handler(parsed.data as Record<string, unknown>);
-      return normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Pleo gateway result.');
+      const normal = normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Pleo gateway result.');
+      // A batch in which every row certainly failed is an error, with its outcome per row kept for the host's log.
+      const batch = BATCH_GATEWAY_TOOLS.has(name) ? batchOutcomeOf(result) : undefined;
+      return batch && batchChangedNothing(batch) ? { ...normal, isError: true } : normal;
     } catch (error) {
       return errorResult(formatUnknownError(error), failureMetadata(error));
     }
