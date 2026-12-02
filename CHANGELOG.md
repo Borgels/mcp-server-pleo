@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.1 (2026-12-02)
+
+### Fixed
+
+- The built package loads again. 0.9.0 read the batch tools' names while
+  `src/tools/pleo.ts` loaded, but `src/tools/pleo-batches.ts` imports that
+  module, and in the bundle the batch tools were not defined yet, so importing
+  `mcp-server-pleo` or `mcp-server-pleo/gateway` failed. The names are now read
+  when a call is made. A test loads the two modules in either order, and CI
+  imports the built gateway after the build.
+
 ## 0.9.0 (2026-12-02)
 
 ### Changes in batch
