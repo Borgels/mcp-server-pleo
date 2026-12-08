@@ -1,4 +1,4 @@
-// The sink check (README, "Embedding"): nothing that leaves a gateway holds a piece of 6 characters of the key or of
+// The sink check (docs/embedding.md): nothing that leaves a gateway holds a piece of 6 characters of the key or of
 // the Basic credential built from it. Every output is checked in its final form; known counterexamples and keys
 // spliced from real outputs.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
