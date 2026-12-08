@@ -97,7 +97,7 @@ Add `PLEO_ENABLE_WRITES=true` to allow changes. OAuth access tokens, the write p
 
 - Every caller acts with the rights of one Pleo credential. Give it only the permissions it needs, and put per-user access control in a gateway in front of the server.
 - The credential is read from the environment only, sent only to the Pleo API, and redacted from errors, logs, the audit log and every result.
-- Text from Pleo (notes, merchant names, file names) is treated as data, not as instructions.
+- Text from Pleo (notes, merchant names, file names) is written by people and passed on as it is; treat it as untrusted input.
 - Expenses and employees contain personal data, which reaches the language model your client uses.
 
 The security model is in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
